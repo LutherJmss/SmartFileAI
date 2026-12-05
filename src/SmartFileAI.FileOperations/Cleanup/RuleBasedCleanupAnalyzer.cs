@@ -4,6 +4,7 @@ using SmartFileAI.Core.Interfaces;
 using SmartFileAI.Core.Models.Cleanup;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
+using SmartFileAI.Core.Quarantine;
 using SmartFileAI.FileOperations.Safety;
 
 namespace SmartFileAI.FileOperations.Cleanup;
@@ -34,6 +35,7 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
     public CleanupCandidate? Analyze(FileItem item, DateTime referenceTime)
     {
         ArgumentNullException.ThrowIfNull(item);
+        if (QuarantinePaths.IsQuarantinePath(item.FullPath)) return null;
         if (referenceTime.Kind != DateTimeKind.Utc)
             throw new ArgumentException("referenceTime must be explicit UTC.", nameof(referenceTime));
 

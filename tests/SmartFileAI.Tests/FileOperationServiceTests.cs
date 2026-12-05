@@ -28,7 +28,7 @@ public sealed class FileOperationServiceTests : IDisposable
         using var db = new SmartFileAIDbContext(_dbPath);
         db.InitializeDatabaseAsync().GetAwaiter().GetResult();
         _repository = new FileRepository(_dbPath);
-        _service = new FileOperationService(_repository);
+        _service = new FileOperationService(_repository, allowDestructiveOperations: true);
     }
 
     [Fact]
@@ -104,7 +104,7 @@ public sealed class FileOperationServiceTests : IDisposable
     public async Task DeleteAsync_SafetyPolicyViolation_ShouldReturnPermissionDeniedAndNotTouchDiskOrDb()
     {
         var spyRepo = new SpyFileRepository();
-        var hardenedService = new FileOperationService(spyRepo);
+        var hardenedService = new FileOperationService(spyRepo, allowDestructiveOperations: true);
 
         var result = await hardenedService.DeleteAsync(@"C:\", FileOperationType.PermanentDelete);
         Assert.Equal(OperationResultType.PermissionDenied, result);
@@ -118,7 +118,7 @@ public sealed class FileOperationServiceTests : IDisposable
         await File.WriteAllTextAsync(file, "test data");
 
         var throwingRepo = new ThrowingFileRepository(throwOnDelete: true, throwOnLog: false);
-        var serviceWithWarning = new FileOperationService(throwingRepo);
+        var serviceWithWarning = new FileOperationService(throwingRepo, allowDestructiveOperations: true);
 
         var result = await serviceWithWarning.DeleteAsync(file, FileOperationType.PermanentDelete);
 
@@ -133,7 +133,7 @@ public sealed class FileOperationServiceTests : IDisposable
         await File.WriteAllTextAsync(file, "test data");
 
         var throwingRepo = new ThrowingFileRepository(throwOnDelete: false, throwOnLog: true);
-        var serviceWithWarning = new FileOperationService(throwingRepo);
+        var serviceWithWarning = new FileOperationService(throwingRepo, allowDestructiveOperations: true);
 
         var result = await serviceWithWarning.DeleteAsync(file, FileOperationType.PermanentDelete);
 

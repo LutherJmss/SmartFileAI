@@ -12,6 +12,7 @@ using SmartFileAI.Core.Interfaces;
 using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
+using SmartFileAI.Core.Quarantine;
 
 namespace SmartFileAI.UI.ViewModels;
 
@@ -21,7 +22,7 @@ public partial class MainViewModel : ObservableObject
 {
     private readonly IFileScanner _scanner;
     private readonly IFileRepository _repository;
-    private readonly IFileOperationService _fileOperationService;
+    private readonly IQuarantineService _quarantineService;
     private CancellationTokenSource? _scanCts;
 
     [ObservableProperty] private ObservableCollection<DirectoryNodeViewModel> _rootDrives = new();
@@ -45,11 +46,11 @@ public partial class MainViewModel : ObservableObject
 
     public ObservableCollection<DirectoryNodeViewModel> Drives => RootDrives;
 
-    public MainViewModel(IFileScanner scanner, IFileRepository repository, IFileOperationService fileOperationService)
+    public MainViewModel(IFileScanner scanner, IFileRepository repository, IQuarantineService quarantineService)
     {
         _scanner = scanner;
         _repository = repository;
-        _fileOperationService = fileOperationService;
+        _quarantineService = quarantineService;
         LoadDrives();
     }
 
@@ -101,8 +102,16 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
+        if (QuarantinePaths.IsQuarantinePath(directoryPath))
+        {
+            CurrentFiles.Clear();
+            StatusMessage = "隔离区已从扫描/文件列表排除。";
+            return;
+        }
+
         var sortMode = SelectedSortMode;
-        var dbFiles = (await _repository.GetFilesByDirectoryAsync(directoryPath, sortMode)).ToList();
+        var dbFiles = (await _repository.GetFilesByDirectoryAsync(directoryPath, sortMode))
+            .Where(f => !QuarantinePaths.IsQuarantinePath(f.FullPath)).ToList();
         List<FileItem> items = dbFiles;
         if (items.Count == 0 && Directory.Exists(directoryPath))
         {
@@ -124,6 +133,7 @@ public partial class MainViewModel : ObservableObject
             {
                 try
                 {
+                    if (QuarantinePaths.IsQuarantinePath(entry.FullName)) continue;
                     bool isDir = (entry.Attributes & FileAttributes.Directory) != 0;
                     result.Add(new FileItem
                     {
@@ -179,7 +189,7 @@ public partial class MainViewModel : ObservableObject
             if (sortMode != SelectedSortMode) return;
 
             CurrentFiles.Clear();
-            foreach (var file in results) CurrentFiles.Add(file);
+            foreach (var file in results.Where(f => !QuarantinePaths.IsQuarantinePath(f.FullPath))) CurrentFiles.Add(file);
 
             string scopeText = scopePath is null ? "全局索引" : scopePath;
             StatusMessage = $"搜索完成: {CurrentFiles.Count:N0} 个结果（范围: {scopeText}）";
@@ -277,58 +287,48 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task DeleteSelectedFileAsync(string? mode)
+    public async Task QuarantineSelectedFileAsync()
     {
         if (SelectedFile is null) return;
-        bool permanent = string.Equals(mode, "Permanent", StringComparison.OrdinalIgnoreCase);
-        var operation = permanent ? FileOperationType.PermanentDelete : FileOperationType.RecycleDelete;
-        var target = SelectedFile;
+        if (SelectedFile.IsDirectory)
+        {
+            StatusMessage = "本轮只支持普通文件，不支持目录。";
+            return;
+        }
 
-        string text = permanent
-            ? $"即将永久删除：\n{target.FullPath}\n\n此操作不可恢复。是否继续？"
-            : $"将以下项目移入回收站：\n{target.FullPath}\n\n是否继续？";
-        string title = permanent ? "确认永久删除" : "确认移入回收站";
-        if (MessageBox.Show(text, title, MessageBoxButton.YesNo, permanent ? MessageBoxImage.Warning : MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        var target = SelectedFile;
+        string text = $"将以下文件移入隔离区？\n{target.FullPath}\n\n文件仍在原盘；隔离本身释放 0 字节。之后可在“隔离区”中还原。";
+        if (MessageBox.Show(text, "确认移入隔离区", MessageBoxButton.YesNo,
+                MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
 
         try
         {
-            var result = await _fileOperationService.DeleteAsync(target.FullPath, operation);
-            switch (result)
+            var outcome = await _quarantineService.QuarantineAsync(target.FullPath);
+            if (outcome.IsSuccess)
             {
-                case OperationResultType.Success:
-                    CurrentFiles.Remove(target);
-                    SelectedFile = null;
-                    StatusMessage = $"已删除: {target.Name}";
-                    break;
-
-                case OperationResultType.SuccessWithWarning:
-                    CurrentFiles.Remove(target);
-                    SelectedFile = null;
-                    StatusMessage = $"文件已删除，但索引或审计日志同步异常，建议重新扫描 ({target.Name})";
-                    break;
-
-                case OperationResultType.PermissionDenied:
-                    StatusMessage = $"安全策略已阻止删除: {target.Name}";
-                    break;
-
-                case OperationResultType.FileLocked:
-                    StatusMessage = $"删除未完成: 文件被占用或锁定 ({target.Name})";
-                    break;
-
-                case OperationResultType.NotFound:
-                    StatusMessage = $"删除未完成: 目标不存在 ({target.Name})";
-                    break;
-
-                case OperationResultType.Failed:
-                default:
-                    StatusMessage = $"删除失败: {target.Name}";
-                    break;
+                CurrentFiles.Remove(target);
+                SelectedFile = null;
+                StatusMessage = $"已移入隔离区：{target.Name}（仍在原盘，未释放空间）";
+            }
+            else
+            {
+                StatusMessage = $"未移入隔离区：{outcome.Message}";
             }
         }
         catch (Exception ex)
         {
-            StatusMessage = $"删除失败: {ex.Message}";
+            StatusMessage = $"隔离失败：{ex.Message}";
         }
+    }
+
+    [RelayCommand]
+    public void OpenQuarantine()
+    {
+        try
+        {
+            if (Application.Current is App app) app.ShowQuarantineWindow();
+        }
+        catch (Exception ex) { StatusMessage = $"隔离区窗口打开失败：{ex.Message}"; }
     }
 }

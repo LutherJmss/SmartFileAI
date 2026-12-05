@@ -2,9 +2,11 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using SmartFileAI.Core.Interfaces;
+using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
 using SmartFileAI.FileOperations.Native;
+using SmartFileAI.FileOperations.Recycle;
 using SmartFileAI.FileOperations.Safety;
 
 namespace SmartFileAI.FileOperations;
@@ -12,21 +14,40 @@ namespace SmartFileAI.FileOperations;
 public sealed class FileOperationService : IFileOperationService
 {
     private readonly IFileRepository? _repository;
+    private readonly IRecycleExecutor _recycleExecutor;
+    private readonly bool _allowDestructiveOperations;
 
-    public FileOperationService(IFileRepository? repository = null) => _repository = repository;
+    public FileOperationService(
+        IFileRepository? repository = null,
+        IRecycleExecutor? recycleExecutor = null,
+        bool allowDestructiveOperations = false)
+    {
+        _repository = repository;
+        _recycleExecutor = recycleExecutor ?? new ShellRecycleExecutor();
+        _allowDestructiveOperations = allowDestructiveOperations;
+    }
 
     public bool IsFileLocked(string fullPath) => IsFileLockedHeuristic(fullPath);
 
     public async Task<OperationResultType> DeleteAsync(string fullPath, FileOperationType operationType)
+        => (await DeleteWithDetailsAsync(fullPath, operationType)).Result;
+
+    public async Task<FileOperationOutcome> DeleteWithDetailsAsync(string fullPath, FileOperationType operationType)
     {
+        if (!_allowDestructiveOperations)
+        {
+            return await RecordAuditOnlyAsync(fullPath, operationType, OperationResultType.PermissionDenied,
+                "旧删除入口已停用；请使用应用内隔离服务。未执行删除，原文件保留。");
+        }
+
         // ----------------------------------------------------
         // 1. 第一次安全策略检查 (Pre-flight Safety Check)
         // ----------------------------------------------------
         var primaryCheck = DeletionSafetyPolicy.Evaluate(fullPath);
         if (!primaryCheck.IsPermitted)
         {
-            var rejectResult = primaryCheck.Reason == DeletionRejectionReason.EmptyOrWhitespacePath 
-                ? OperationResultType.NotFound 
+            var rejectResult = primaryCheck.Reason == DeletionRejectionReason.EmptyOrWhitespacePath
+                ? OperationResultType.NotFound
                 : OperationResultType.PermissionDenied;
 
             return await RecordAuditOnlyAsync(fullPath, operationType, rejectResult, primaryCheck.Details);
@@ -80,7 +101,7 @@ public sealed class FileOperationService : IFileOperationService
             }
             else if (operationType == FileOperationType.RecycleDelete)
             {
-                var recycleRes = WindowsRecycleBinExecutor.Recycle(normalized);
+                var recycleRes = _recycleExecutor.Recycle(normalized);
                 physicalResult = recycleRes.Result;
                 executionError = recycleRes.ErrorMessage;
             }
@@ -111,12 +132,55 @@ public sealed class FileOperationService : IFileOperationService
         // ----------------------------------------------------
         bool physicallyExistsAfterOperation = File.Exists(normalized) || Directory.Exists(normalized);
 
+        // 5a. 预检拒绝：绝不能伪装成成功，索引必须保留原项。
+        if (physicalResult == OperationResultType.RecycleUnsupported)
+        {
+            if (!physicallyExistsAfterOperation)
+            {
+                // Pre-flight said "no side effects", yet the target vanished. Treat as unknown,
+                // never as success or "preserved".
+                return await RecordAuditOnlyAsync(normalized, operationType,
+                    OperationResultType.RecycleOutcomeUnknown,
+                    "回收操作在预检阶段被拒绝，但目标随后不存在；请立即核查。 " + (executionError ?? string.Empty));
+            }
+
+            return await RecordAuditOnlyAsync(normalized, operationType,
+                OperationResultType.RecycleUnsupported,
+                executionError ?? "该目标无法可靠确认进入回收站，未执行删除；原文件已保留。");
+        }
+
+        // 5b. 操作已发生但无法证明进入回收站：明确标记待核查，不声称保留或回收。
+        if (physicalResult == OperationResultType.RecycleOutcomeUnknown)
+        {
+            if (!physicallyExistsAfterOperation && _repository is not null)
+            {
+                // The item is physically gone; remove the stale index row, but the audit result
+                // remains RecycleOutcomeUnknown so nobody claims it was recovered.
+                try { await _repository.DeleteFileRecordAsync(normalized); }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Failed to remove stale index row after unknown recycle outcome: {ex.Message}");
+                }
+            }
+
+            return await RecordAuditOnlyAsync(normalized, operationType,
+                OperationResultType.RecycleOutcomeUnknown,
+                executionError ?? "回收结果未知；请核查回收站，当前无法证明文件已进入回收站。");
+        }
+
         // 如果物理删除失败或者目标依然残留
         if (physicalResult != OperationResultType.Success || physicallyExistsAfterOperation)
         {
-            var finalFailType = physicalResult == OperationResultType.Success 
-                ? OperationResultType.Failed 
+            var finalFailType = physicalResult == OperationResultType.Success
+                ? OperationResultType.Failed
                 : physicalResult;
+
+            // A failure that also made the target disappear is not a clean failure: the file may
+            // have been deleted without proof of recycling.
+            if (physicalResult != OperationResultType.Success && !physicallyExistsAfterOperation)
+            {
+                finalFailType = OperationResultType.RecycleOutcomeUnknown;
+            }
 
             string finalError = executionError ?? "Physical deletion did not complete: target still exists on disk.";
             return await RecordAuditOnlyAsync(normalized, operationType, finalFailType, finalError);
@@ -126,10 +190,10 @@ public sealed class FileOperationService : IFileOperationService
         return await SynchronizeDatabaseAfterPhysicalSuccessAsync(normalized, operationType);
     }
 
-    private async Task<OperationResultType> RecordAuditOnlyAsync(
-        string path, 
-        FileOperationType operation, 
-        OperationResultType result, 
+    private async Task<FileOperationOutcome> RecordAuditOnlyAsync(
+        string path,
+        FileOperationType operation,
+        OperationResultType result,
         string? error)
     {
         if (_repository is not null)
@@ -151,11 +215,11 @@ public sealed class FileOperationService : IFileOperationService
             }
         }
 
-        return result;
+        return new FileOperationOutcome(result, error);
     }
 
-    private async Task<OperationResultType> SynchronizeDatabaseAfterPhysicalSuccessAsync(
-        string normalizedPath, 
+    private async Task<FileOperationOutcome> SynchronizeDatabaseAfterPhysicalSuccessAsync(
+        string normalizedPath,
         FileOperationType operation)
     {
         bool dbSyncFailed = false;
@@ -191,20 +255,25 @@ public sealed class FileOperationService : IFileOperationService
             catch (Exception ex)
             {
                 logSyncFailed = true;
-                syncErrorMessage = syncErrorMessage is null 
-                    ? $"AuditLogFailed: {ex.Message}" 
+                syncErrorMessage = syncErrorMessage is null
+                    ? $"AuditLogFailed: {ex.Message}"
                     : $"{syncErrorMessage}; AuditLogFailed: {ex.Message}";
                 System.Diagnostics.Debug.WriteLine($"Failed to record successful operation log: {ex.Message}");
             }
         }
 
+        string successMessage = operation == FileOperationType.RecycleDelete
+            ? "已移入回收站。"
+            : "已永久删除。";
+
         // 如果物理删除成功，但索引同步或审计日志至少一个失败，必须返回 SuccessWithWarning！
         if (dbSyncFailed || logSyncFailed)
         {
-            return OperationResultType.SuccessWithWarning;
+            return new FileOperationOutcome(OperationResultType.SuccessWithWarning,
+                string.IsNullOrWhiteSpace(syncErrorMessage) ? successMessage : $"{successMessage} {syncErrorMessage}");
         }
 
-        return OperationResultType.Success;
+        return new FileOperationOutcome(OperationResultType.Success, successMessage);
     }
 
     private static OperationResultType ExecutePermanentDelete(string fullPath, out string? errorMessage)

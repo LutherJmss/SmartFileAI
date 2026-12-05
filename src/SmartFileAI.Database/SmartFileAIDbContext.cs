@@ -9,6 +9,7 @@ public class SmartFileAIDbContext : DbContext
     public DbSet<FileItem> Files => Set<FileItem>();
     public DbSet<ScanHistory> ScanHistories => Set<ScanHistory>();
     public DbSet<OperationLog> OperationLogs => Set<OperationLog>();
+    public DbSet<QuarantineItem> QuarantineItems => Set<QuarantineItem>();
 
     public string DbPath { get; }
 
@@ -68,6 +69,21 @@ public class SmartFileAIDbContext : DbContext
             entity.Property(e => e.Path).IsRequired();
             entity.HasIndex(e => e.Time).HasDatabaseName("IX_OperationLogs_Time");
         });
+
+        modelBuilder.Entity<QuarantineItem>(entity =>
+        {
+            entity.ToTable("QuarantineItems");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasMaxLength(64);
+            entity.Property(e => e.SourcePath).IsRequired().UseCollation("NOCASE");
+            entity.Property(e => e.QuarantinePath).IsRequired();
+            entity.Property(e => e.VolumeRoot).IsRequired().HasMaxLength(16);
+            entity.Property(e => e.FileName).IsRequired().HasMaxLength(260);
+            entity.Property(e => e.Sha256).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Message).HasMaxLength(2048);
+            entity.HasIndex(e => e.SourcePath).HasDatabaseName("IX_QuarantineItems_SourcePath");
+            entity.HasIndex(e => e.Status).HasDatabaseName("IX_QuarantineItems_Status");
+        });
     }
 
     public async Task InitializeDatabaseAsync(CancellationToken cancellationToken = default)
@@ -78,5 +94,24 @@ public class SmartFileAIDbContext : DbContext
             PRAGMA synchronous = NORMAL;
             PRAGMA temp_store = MEMORY;
             PRAGMA cache_size = -64000;", cancellationToken);
+
+        // EnsureCreated does not add tables to an existing database. Keep the 1R3 database
+        // readable and add the quarantine table in place.
+        await Database.ExecuteSqlRawAsync(@"
+            CREATE TABLE IF NOT EXISTS QuarantineItems (
+                Id TEXT NOT NULL CONSTRAINT PK_QuarantineItems PRIMARY KEY,
+                SourcePath TEXT NOT NULL COLLATE NOCASE,
+                QuarantinePath TEXT NOT NULL,
+                VolumeRoot TEXT NOT NULL,
+                FileName TEXT NOT NULL,
+                Size INTEGER NOT NULL,
+                Sha256 TEXT NOT NULL,
+                Status INTEGER NOT NULL,
+                CreatedAtUtc TEXT NOT NULL,
+                UpdatedAtUtc TEXT NOT NULL,
+                Message TEXT NULL
+            );
+            CREATE INDEX IF NOT EXISTS IX_QuarantineItems_SourcePath ON QuarantineItems(SourcePath);
+            CREATE INDEX IF NOT EXISTS IX_QuarantineItems_Status ON QuarantineItems(Status);", cancellationToken);
     }
 }

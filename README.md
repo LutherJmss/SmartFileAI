@@ -2,7 +2,9 @@
 
 SmartFile AI is a Windows desktop file-management prototype built with **.NET 8, WPF, MVVM, SQLite, and Entity Framework Core**. It focuses on local file indexing, scoped search, asynchronous scanning, and safety-first deletion workflows.
 
-> Current validated baseline: **RC2.2.3**
+> Current source snapshot (2026-10-24): **Phase 7B-2B-1**. Release gate: **BLOCKED**.
+> The review environment has no .NET SDK or Windows/WPF runtime; current Debug/Release builds, tests, and Windows UI are not verified.
+> The RC2.2.3 figures below and `docs/VALIDATION.md` are historical records, not acceptance evidence for this snapshot.
 
 ## Features
 

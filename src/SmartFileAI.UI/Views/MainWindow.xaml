@@ -35,8 +35,8 @@
                     <Button Content="安全清理" Command="{Binding OpenCleanupExplorerCommand}" Padding="12,6" Margin="0,0,8,0" />
                     <Button Content="开始扫描" Command="{Binding StartScanCommand}" Padding="12,6" Margin="0,0,8,0" />
                     <Button Content="终止扫描" Command="{Binding CancelScanCommand}" Padding="12,6" Margin="0,0,14,0" />
-                    <Button Content="移至回收站" Command="{Binding DeleteSelectedFileCommand}" CommandParameter="Recycle" Padding="12,6" Margin="0,0,8,0" />
-                    <Button Content="永久删除" Command="{Binding DeleteSelectedFileCommand}" CommandParameter="Permanent" Padding="12,6" Foreground="#B91C1C" />
+                    <Button Content="移入隔离区" Command="{Binding QuarantineSelectedFileCommand}" Padding="12,6" Margin="0,0,8,0" />
+                    <Button Content="隔离区" Command="{Binding OpenQuarantineCommand}" Padding="12,6" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -73,13 +73,11 @@
                       BorderThickness="0" RowHeight="28" SelectionMode="Single">
                 <DataGrid.ContextMenu>
                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                        <MenuItem Header="移入回收站 (Delete)" Command="{Binding DeleteSelectedFileCommand}" CommandParameter="Recycle" />
-                        <MenuItem Header="永久删除 (Shift+Delete)" Command="{Binding DeleteSelectedFileCommand}" CommandParameter="Permanent" Foreground="#B91C1C" />
+                        <MenuItem Header="移入隔离区 (Delete)" Command="{Binding QuarantineSelectedFileCommand}" />
                     </ContextMenu>
                 </DataGrid.ContextMenu>
                 <DataGrid.InputBindings>
-                    <KeyBinding Key="Delete" Command="{Binding DeleteSelectedFileCommand}" CommandParameter="Recycle" />
-                    <KeyBinding Key="Delete" Modifiers="Shift" Command="{Binding DeleteSelectedFileCommand}" CommandParameter="Permanent" />
+                    <KeyBinding Key="Delete" Command="{Binding QuarantineSelectedFileCommand}" />
                 </DataGrid.InputBindings>
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="2*" />

@@ -7,5 +7,10 @@ public enum OperationResultType
     FileLocked,
     NotFound,
     Failed,
-    SuccessWithWarning
+    SuccessWithWarning,
+    RecycleUnsupported,
+    RecycleOutcomeUnknown,
+    QuarantinePending,
+    QuarantineConflict,
+    QuarantineNeedsReview
 }

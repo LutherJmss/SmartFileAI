@@ -1,14 +1,37 @@
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Security;
 using SmartFileAI.Core.Interfaces;
 using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
+using SmartFileAI.Core.Quarantine;
+
+[assembly: InternalsVisibleTo("SmartFileAI.Tests")]
 
 namespace SmartFileAI.Scanner;
 
 public sealed class NormalScanner : IFileScanner
 {
     private const int ProgressReportIntervalMs = 150;
+    private readonly Func<DirectoryInfo, IEnumerable<DirectoryInfo>> _enumerateDirectories;
+    private readonly Func<DirectoryInfo, IEnumerable<FileInfo>> _enumerateFiles;
+    private readonly Func<FileSystemInfo, FileAttributes> _readAttributes;
+
+    public NormalScanner() : this(directory => directory.EnumerateDirectories(),
+        directory => directory.EnumerateFiles(), entry => entry.Attributes) { }
+
+    // Narrow IO seam for deterministic failure tests; the public scanner API and production IO stay unchanged.
+    internal NormalScanner(Func<DirectoryInfo, IEnumerable<DirectoryInfo>> enumerateDirectories,
+        Func<DirectoryInfo, IEnumerable<FileInfo>> enumerateFiles,
+        Func<FileSystemInfo, FileAttributes> readAttributes)
+    {
+        ArgumentNullException.ThrowIfNull(enumerateDirectories);
+        ArgumentNullException.ThrowIfNull(enumerateFiles);
+        ArgumentNullException.ThrowIfNull(readAttributes);
+        _enumerateDirectories = enumerateDirectories;
+        _enumerateFiles = enumerateFiles;
+        _readAttributes = readAttributes;
+    }
 
     public async IAsyncEnumerable<FileItem> ScanDirectoryAsync(
         string rootPath,
@@ -22,6 +45,9 @@ public sealed class NormalScanner : IFileScanner
 
         string normalizedRoot = NormalizeDirectoryPath(rootPath);
 
+        if (QuarantinePaths.IsQuarantinePath(normalizedRoot))
+            yield break;
+
         if (!Directory.Exists(normalizedRoot))
             throw new DirectoryNotFoundException(normalizedRoot);
 
@@ -33,7 +59,17 @@ public sealed class NormalScanner : IFileScanner
         long scannedFiles = 0;
         long scannedDirs = 0;
         long totalSize = 0;
+        long warningCount = 0;
+        Exception? firstFailure = null;
         DateTime lastReport = DateTime.UtcNow;
+
+        void Warn(string path, Exception failure)
+        {
+            warningCount++;
+            firstFailure ??= failure;
+            ReportWarning(progress, path, scannedFiles, scannedDirs, totalSize,
+                $"{failure.GetType().Name}: {failure.Message}（扫描不完整）");
+        }
 
         while (stack.Count > 0)
         {
@@ -50,40 +86,40 @@ public sealed class NormalScanner : IFileScanner
 
                 scannedDirs++;
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PathTooLongException or DirectoryNotFoundException)
+            catch (Exception ex) when (IsRecoverableScanFailure(ex))
             {
-                ReportWarning(progress, currentDir, scannedFiles, scannedDirs, totalSize, ex.Message);
+                Warn(currentDir, ex);
                 continue;
             }
 
-            IEnumerable<DirectoryInfo> dirs;
-
-            try
+            foreach (var subDir in EnumerateSafely(() => _enumerateDirectories(dirInfo),
+                ex => Warn(currentDir, ex), cancellationToken))
             {
-                dirs = dirInfo.EnumerateDirectories();
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PathTooLongException or DirectoryNotFoundException)
-            {
-                ReportWarning(progress, currentDir, scannedFiles, scannedDirs, totalSize, ex.Message);
-                dirs = Array.Empty<DirectoryInfo>();
-            }
-
-            foreach (var subDir in dirs)
-            {
-                var attributes = subDir.Attributes;
-
-                var item = new FileItem
+                cancellationToken.ThrowIfCancellationRequested();
+                if (QuarantinePaths.IsQuarantineDirectoryName(subDir.Name)) continue;
+                FileAttributes attributes;
+                FileItem item;
+                try
                 {
-                    Name = subDir.Name,
-                    FullPath = NormalizePath(subDir.FullName),
-                    ParentPath = NormalizeDirectoryPath(currentDir),
-                    IsDirectory = true,
-                    Size = 0,
-                    Extension = string.Empty,
-                    CreatedTime = subDir.CreationTime,
-                    ModifiedTime = subDir.LastWriteTime,
-                    Attributes = attributes
-                };
+                    attributes = _readAttributes(subDir);
+                    item = new FileItem
+                    {
+                        Name = subDir.Name,
+                        FullPath = NormalizePath(subDir.FullName),
+                        ParentPath = NormalizeDirectoryPath(currentDir),
+                        IsDirectory = true,
+                        Size = 0,
+                        Extension = string.Empty,
+                        CreatedTime = subDir.CreationTime,
+                        ModifiedTime = subDir.LastWriteTime,
+                        Attributes = attributes
+                    };
+                }
+                catch (Exception ex) when (IsRecoverableScanFailure(ex))
+                {
+                    Warn(subDir.FullName, ex);
+                    continue; // Unknown attributes cannot authorize traversal of this branch.
+                }
 
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -93,20 +129,10 @@ public sealed class NormalScanner : IFileScanner
                     stack.Push(item.FullPath);
             }
 
-            IEnumerable<FileInfo> files;
-
-            try
+            foreach (var fileInfo in EnumerateSafely(() => _enumerateFiles(dirInfo),
+                ex => Warn(currentDir, ex), cancellationToken))
             {
-                files = dirInfo.EnumerateFiles();
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PathTooLongException or DirectoryNotFoundException)
-            {
-                ReportWarning(progress, currentDir, scannedFiles, scannedDirs, totalSize, ex.Message);
-                files = Array.Empty<FileInfo>();
-            }
-
-            foreach (var fileInfo in files)
-            {
+                cancellationToken.ThrowIfCancellationRequested();
                 FileItem item;
 
                 try
@@ -123,15 +149,15 @@ public sealed class NormalScanner : IFileScanner
                         Extension = fileInfo.Extension.ToLowerInvariant(),
                         CreatedTime = fileInfo.CreationTime,
                         ModifiedTime = fileInfo.LastWriteTime,
-                        Attributes = fileInfo.Attributes
+                        Attributes = _readAttributes(fileInfo)
                     };
 
                     scannedFiles++;
                     totalSize += size;
                 }
-                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or FileNotFoundException)
+                catch (Exception ex) when (IsRecoverableScanFailure(ex))
                 {
-                    ReportWarning(progress, fileInfo.FullName, scannedFiles, scannedDirs, totalSize, ex.Message);
+                    Warn(fileInfo.FullName, ex);
                     continue;
                 }
 
@@ -143,12 +169,70 @@ public sealed class NormalScanner : IFileScanner
             if ((DateTime.UtcNow - lastReport).TotalMilliseconds > ProgressReportIntervalMs)
             {
                 lastReport = DateTime.UtcNow;
-                progress?.Report(new ScanProgressReport(currentDir, scannedFiles, scannedDirs, totalSize));
+                progress?.Report(new ScanProgressReport(currentDir, scannedFiles, scannedDirs, totalSize,
+                    warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 项读取错误。"));
                 await Task.Yield();
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        if (warningCount > 0)
+        {
+            string summary = $"扫描不完整：遇到 {warningCount} 项读取错误；可访问内容已尽力扫描，请检查跳过项后重试。";
+            ReportWarning(progress, normalizedRoot, scannedFiles, scannedDirs, totalSize, summary);
+            cancellationToken.ThrowIfCancellationRequested();
+            // The existing UI records scan completion only after normal stream exhaustion.
+            // An incomplete stream must use its error path, never mark ScanHistory completed.
+            throw new IOException(summary, firstFailure);
+        }
         progress?.Report(new ScanProgressReport(normalizedRoot, scannedFiles, scannedDirs, totalSize));
+    }
+
+    private static bool IsRecoverableScanFailure(Exception failure)
+        => failure is UnauthorizedAccessException or IOException or SecurityException;
+
+    private static IEnumerable<T> EnumerateSafely<T>(Func<IEnumerable<T>> enumerate,
+        Action<Exception> reportFailure, CancellationToken cancellationToken)
+    {
+        IEnumerator<T>? iterator = null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            iterator = enumerate().GetEnumerator();
+        }
+        catch (Exception ex) when (IsRecoverableScanFailure(ex))
+        {
+            reportFailure(ex);
+        }
+        if (iterator is null) yield break;
+
+        // Yield is legal in try/finally; only iterator operations are inside the filtered try/catch.
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                T item;
+                bool hasItem;
+                try
+                {
+                    hasItem = iterator.MoveNext();
+                    item = hasItem ? iterator.Current : default!;
+                }
+                catch (Exception ex) when (IsRecoverableScanFailure(ex))
+                {
+                    reportFailure(ex);
+                    break; // An invalid iterator cannot safely be resumed; other streams/branches can.
+                }
+                if (!hasItem) break;
+                yield return item;
+            }
+        }
+        finally
+        {
+            try { iterator.Dispose(); }
+            catch (Exception ex) when (IsRecoverableScanFailure(ex)) { reportFailure(ex); }
+        }
     }
 
     private static void ReportWarning(IProgress<ScanProgressReport>? progress, string path, long files, long dirs, long bytes, string warning)
@@ -156,9 +240,15 @@ public sealed class NormalScanner : IFileScanner
 
     private static string NormalizePath(string path) => Path.GetFullPath(path);
 
-    private static string NormalizeDirectoryPath(string path)
+    internal static string NormalizeDirectoryPath(string path)
     {
         string full = Path.GetFullPath(path);
-        return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        while (Path.EndsInDirectorySeparator(full))
+        {
+            string trimmed = Path.TrimEndingDirectorySeparator(full);
+            if (trimmed == full) break; // The framework recognizes the root and refuses to trim it.
+            full = trimmed;
+        }
+        return full;
     }
 }
