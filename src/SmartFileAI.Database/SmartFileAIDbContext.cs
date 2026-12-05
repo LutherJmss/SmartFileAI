@@ -80,6 +80,8 @@ public class SmartFileAIDbContext : DbContext
             entity.Property(e => e.VolumeRoot).IsRequired().HasMaxLength(16);
             entity.Property(e => e.FileName).IsRequired().HasMaxLength(260);
             entity.Property(e => e.Sha256).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.VolumeSerial).HasMaxLength(16);
+            entity.Property(e => e.FileId).HasMaxLength(32);
             entity.Property(e => e.Message).HasMaxLength(2048);
             entity.HasIndex(e => e.SourcePath).HasDatabaseName("IX_QuarantineItems_SourcePath");
             entity.HasIndex(e => e.Status).HasDatabaseName("IX_QuarantineItems_Status");
@@ -106,6 +108,8 @@ public class SmartFileAIDbContext : DbContext
                 FileName TEXT NOT NULL,
                 Size INTEGER NOT NULL,
                 Sha256 TEXT NOT NULL,
+                VolumeSerial TEXT NULL,
+                FileId TEXT NULL,
                 Status INTEGER NOT NULL,
                 CreatedAtUtc TEXT NOT NULL,
                 UpdatedAtUtc TEXT NOT NULL,
@@ -113,5 +117,15 @@ public class SmartFileAIDbContext : DbContext
             );
             CREATE INDEX IF NOT EXISTS IX_QuarantineItems_SourcePath ON QuarantineItems(SourcePath);
             CREATE INDEX IF NOT EXISTS IX_QuarantineItems_Status ON QuarantineItems(Status);", cancellationToken);
+
+        // 1R4 databases already have QuarantineItems without the object identity columns. Add them in
+        // place; the rows keep NULL there and are treated as records that predate object identity.
+        var columns = await Database
+            .SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('QuarantineItems')")
+            .ToListAsync(cancellationToken);
+        if (!columns.Contains("VolumeSerial"))
+            await Database.ExecuteSqlRawAsync("ALTER TABLE QuarantineItems ADD COLUMN VolumeSerial TEXT NULL;", cancellationToken);
+        if (!columns.Contains("FileId"))
+            await Database.ExecuteSqlRawAsync("ALTER TABLE QuarantineItems ADD COLUMN FileId TEXT NULL;", cancellationToken);
     }
 }

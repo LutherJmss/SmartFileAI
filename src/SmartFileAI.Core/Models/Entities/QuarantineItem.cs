@@ -11,6 +11,10 @@ public class QuarantineItem
     public string FileName { get; set; } = string.Empty;
     public long Size { get; set; }
     public string Sha256 { get; set; } = string.Empty;
+    /// <summary>Volume serial number of the quarantined object, 16 hex characters. Null for 1R4 records.</summary>
+    public string? VolumeSerial { get; set; }
+    /// <summary>Kernel file identifier of the quarantined object, 32 hex characters. Null for 1R4 records.</summary>
+    public string? FileId { get; set; }
     public QuarantineStatus Status { get; set; } = QuarantineStatus.PendingQuarantine;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SmartFileAI.Core\SmartFileAI.Core.csproj" />
+    <ProjectReference Include="..\..\src\SmartFileAI.Database\SmartFileAI.Database.csproj" />
+    <ProjectReference Include="..\..\src\SmartFileAI.FileOperations\SmartFileAI.FileOperations.csproj" />
+  </ItemGroup>
+</Project>

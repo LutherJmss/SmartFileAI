@@ -39,6 +39,8 @@ public partial class App : Application
                     new FileOperationService(sp.GetRequiredService<IFileRepository>(), allowDestructiveOperations: false));
                 services.AddSingleton<IQuarantineRepository>(_ => new QuarantineRepository(_dbPath));
                 services.AddSingleton<IQuarantineDirectoryProvider, VolumeQuarantineDirectoryProvider>();
+                // No fault or probe hook is injected here: both default to no-ops. Real-process fault
+                // injection lives in the separate tests/SmartFileAI.QuarantineFaultHost project.
                 services.AddSingleton<IQuarantineService>(sp => new QuarantineService(
                     sp.GetRequiredService<IQuarantineRepository>(),
                     sp.GetRequiredService<IFileRepository>(),

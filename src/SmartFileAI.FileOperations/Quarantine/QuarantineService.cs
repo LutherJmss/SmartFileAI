@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using SmartFileAI.Core.Interfaces;
 using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
@@ -6,6 +5,7 @@ using SmartFileAI.Core.Models.Enums;
 using SmartFileAI.Core.Quarantine;
 using SmartFileAI.FileOperations.Native;
 using SmartFileAI.FileOperations.Safety;
+using Microsoft.Win32.SafeHandles;
 
 namespace SmartFileAI.FileOperations.Quarantine;
 
@@ -17,38 +17,60 @@ public sealed class QuarantineFaultException : Exception
 
 public sealed class QuarantineService : IQuarantineService
 {
+    // Persistence boundaries: after an intent row is committed, and after the move but before the status commit.
     public const string FaultAfterQuarantineIntent = "quarantine:after-intent";
     public const string FaultAfterQuarantineMove = "quarantine:after-move";
     public const string FaultAfterRestoreIntent = "restore:after-intent";
     public const string FaultAfterRestoreMove = "restore:after-move";
 
+    // Observation points for tests: the object is open and locked, the rename has not been issued yet.
+    public const string ProbeQuarantineSourceLocked = "quarantine:source-locked";
+    public const string ProbeQuarantineBeforeRename = "quarantine:before-rename";
+    public const string ProbeRestoreSourceLocked = "restore:source-locked";
+    public const string ProbeRestoreBeforeRename = "restore:before-rename";
+
+    private const string LegacyBindingNote = "旧记录已按内容校验并补记对象标识。";
+
     private readonly IQuarantineRepository _quarantine;
     private readonly IFileRepository? _index;
     private readonly IQuarantineDirectoryProvider _directories;
+    private readonly IFileObjectSystem _fileSystem;
     private readonly Action<string> _faultHook;
+    private readonly Action<string> _probeHook;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    /// <summary>
+    /// faultHook and probeHook exist for tests and for the separate fault-injection host. Production
+    /// passes neither and both are no-ops: no environment variable or registration can select them.
+    /// </summary>
     public QuarantineService(
         IQuarantineRepository quarantine,
         IFileRepository? index = null,
         IQuarantineDirectoryProvider? directories = null,
-        Action<string>? faultHook = null)
+        Action<string>? faultHook = null,
+        Action<string>? probeHook = null)
+        : this(quarantine, index, directories, faultHook, probeHook, null)
+    {
+    }
+
+    // Tests substitute the kernel layer to simulate volumes and file systems this machine does not have.
+    internal QuarantineService(
+        IQuarantineRepository quarantine,
+        IFileRepository? index,
+        IQuarantineDirectoryProvider? directories,
+        Action<string>? faultHook,
+        Action<string>? probeHook,
+        IFileObjectSystem? fileSystem)
     {
         _quarantine = quarantine ?? throw new ArgumentNullException(nameof(quarantine));
         _index = index;
         _directories = directories ?? new VolumeQuarantineDirectoryProvider();
-        _faultHook = faultHook ?? DefaultFaultHook;
+        _faultHook = faultHook ?? NoOp;
+        _probeHook = probeHook ?? NoOp;
+        _fileSystem = fileSystem ?? WindowsFileObjectSystem.Instance;
     }
 
-    private static void DefaultFaultHook(string point)
-    {
-        string? requested = Environment.GetEnvironmentVariable("SMARTFILEAI_QUARANTINE_FAULT");
-        if (string.Equals(requested, point, StringComparison.OrdinalIgnoreCase))
-        {
-            // Real-machine fault injection: terminate abruptly at the persistence boundary.
-            Environment.Exit(81);
-        }
-    }
+    private static void NoOp(string point) { }
 
     public async Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default)
     {
@@ -99,114 +121,143 @@ public sealed class QuarantineService : IQuarantineService
 
         string volumeRoot = Path.GetPathRoot(source)!;
 
-        string quarantineRoot;
-        try
+        // Open the object once. From here to the status commit the same handle carries validation,
+        // hashing, the rename and the check after it; no path is resolved a second time.
+        VerifiedFileMove move;
+        try { move = VerifiedFileMove.Open(_fileSystem, source, requireIdentity: true); }
+        catch (MoveRejectedException ex) { return new QuarantineOutcome(QuarantineStatus.Failed, $"{ex.Message}未移入隔离区，文件保留在原位。"); }
+        catch (Exception ex) { return new QuarantineOutcome(QuarantineStatus.Failed, OpenFailure(ex)); }
+
+        using (move)
         {
-            quarantineRoot = _directories.GetQuarantineRoot(volumeRoot);
-            if (!string.Equals(Path.GetPathRoot(quarantineRoot), volumeRoot, StringComparison.OrdinalIgnoreCase))
-                return new QuarantineOutcome(QuarantineStatus.Failed, "隔离目录不在源文件所在卷，已拒绝。");
+            _probeHook(ProbeQuarantineSourceLocked);
 
-            var quarantineSafety = DeletionSafetyPolicy.Evaluate(quarantineRoot);
-            if (!quarantineSafety.IsPermitted)
-                return new QuarantineOutcome(QuarantineStatus.Failed, $"隔离目录不安全：{quarantineSafety.Details}");
+            try { move.ReadContent(); }
+            catch (Exception ex)
+            {
+                return new QuarantineOutcome(QuarantineStatus.Failed, FileObjectException.IsSharingConflict(ex)
+                    ? "读取文件内容时发生共享冲突；未移入隔离区，文件保留在原位。"
+                    : $"无法读取文件内容：{Describe(ex)}未移入隔离区，文件保留在原位。");
+            }
 
-            if (File.Exists(quarantineRoot))
-                return new QuarantineOutcome(QuarantineStatus.Failed, "隔离目录位置被同名文件占用。");
+            // The object is verified and its identity is known; only now is anything created on the volume.
+            string quarantineRoot;
+            try
+            {
+                quarantineRoot = _directories.GetQuarantineRoot(volumeRoot);
+                if (!string.Equals(Path.GetPathRoot(quarantineRoot), volumeRoot, StringComparison.OrdinalIgnoreCase))
+                    return new QuarantineOutcome(QuarantineStatus.Failed, "隔离目录不在源文件所在卷，已拒绝。");
 
-            Directory.CreateDirectory(quarantineRoot);
-            var attributes = File.GetAttributes(quarantineRoot);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                return new QuarantineOutcome(QuarantineStatus.Failed, "隔离目录是重解析点，已拒绝。");
+                var quarantineSafety = DeletionSafetyPolicy.Evaluate(quarantineRoot);
+                if (!quarantineSafety.IsPermitted)
+                    return new QuarantineOutcome(QuarantineStatus.Failed, $"隔离目录不安全：{quarantineSafety.Details}");
 
-            string probe = Path.Combine(quarantineRoot, ".write-probe-" + Guid.NewGuid().ToString("N"));
-            await File.WriteAllTextAsync(probe, "probe", ct);
-            File.Delete(probe);
-        }
-        catch (Exception ex)
-        {
-            return new QuarantineOutcome(QuarantineStatus.Failed, $"无法安全建立隔离目录：{ex.Message}");
-        }
+                if (File.Exists(quarantineRoot))
+                    return new QuarantineOutcome(QuarantineStatus.Failed, "隔离目录位置被同名文件占用。");
 
-        Identity identity;
-        try { identity = ComputeIdentity(source); }
-        catch (Exception ex) { return new QuarantineOutcome(QuarantineStatus.Failed, $"无法读取文件身份：{ex.Message}"); }
+                Directory.CreateDirectory(quarantineRoot);
+                var attributes = File.GetAttributes(quarantineRoot);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    return new QuarantineOutcome(QuarantineStatus.Failed, "隔离目录是重解析点，已拒绝。");
 
-        string id = Guid.NewGuid().ToString("N");
-        string destinationDirectory = Path.Combine(quarantineRoot, id);
-        string destination = Path.Combine(destinationDirectory, Path.GetFileName(source));
+                string probe = Path.Combine(quarantineRoot, ".write-probe-" + Guid.NewGuid().ToString("N"));
+                await File.WriteAllTextAsync(probe, "probe", ct);
+                File.Delete(probe);
+            }
+            catch (Exception ex)
+            {
+                return new QuarantineOutcome(QuarantineStatus.Failed, $"无法安全建立隔离目录：{ex.Message}");
+            }
 
-        var item = new QuarantineItem
-        {
-            Id = id,
-            SourcePath = source,
-            QuarantinePath = destination,
-            VolumeRoot = volumeRoot,
-            FileName = Path.GetFileName(source),
-            Size = identity.Size,
-            Sha256 = identity.Sha256,
-            Status = QuarantineStatus.PendingQuarantine,
-            CreatedAtUtc = DateTime.UtcNow,
-            UpdatedAtUtc = DateTime.UtcNow,
-            Message = "隔离意图已持久化；文件尚未移动。"
-        };
+            string id = Guid.NewGuid().ToString("N");
+            string destinationDirectory = Path.Combine(quarantineRoot, id);
+            string destination = Path.Combine(destinationDirectory, Path.GetFileName(source));
 
-        try
-        {
-            await _quarantine.AddAsync(item, ct);
-            await LogAsync(source, FileOperationType.Quarantine, OperationResultType.QuarantinePending, item.Message);
-        }
-        catch (Exception ex)
-        {
-            return new QuarantineOutcome(QuarantineStatus.Failed, $"无法持久化隔离意图：{ex.Message}");
-        }
+            try { Directory.CreateDirectory(destinationDirectory); }
+            catch (Exception ex) { return new QuarantineOutcome(QuarantineStatus.Failed, $"无法建立隔离子目录：{ex.Message}；未移入隔离区。"); }
 
-        _faultHook(FaultAfterQuarantineIntent);
+            try { move.SetTarget(destinationDirectory, destination); }
+            catch (MoveRejectedException ex) { return new QuarantineOutcome(QuarantineStatus.Failed, $"{ex.Message}未移入隔离区，文件保留在原位。"); }
+            catch (Exception ex) { return new QuarantineOutcome(QuarantineStatus.Failed, $"无法验证隔离目标目录：{Describe(ex)}未移入隔离区。"); }
 
-        try
-        {
-            Directory.CreateDirectory(destinationDirectory);
-            MoveWithHeldIdentity(source, destination, identity.Sha256);
-        }
-        catch (Exception ex) when (ex is not QuarantineFaultException)
-        {
-            item.Status = QuarantineStatus.Failed;
-            item.Message = $"移动失败，文件仍在原路径：{ex.Message}";
+            var item = new QuarantineItem
+            {
+                Id = id,
+                SourcePath = source,
+                QuarantinePath = destination,
+                VolumeRoot = volumeRoot,
+                FileName = Path.GetFileName(source),
+                Size = move.Size,
+                Sha256 = move.Sha256,
+                VolumeSerial = move.Identity?.VolumeSerialHex,
+                FileId = move.Identity?.FileIdHex,
+                Status = QuarantineStatus.PendingQuarantine,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow,
+                Message = "隔离意图已持久化；文件尚未移动。"
+            };
+
+            try
+            {
+                await _quarantine.AddAsync(item, ct);
+                await LogAsync(source, FileOperationType.Quarantine, OperationResultType.QuarantinePending, item.Message);
+            }
+            catch (Exception ex)
+            {
+                return new QuarantineOutcome(QuarantineStatus.Failed, $"无法持久化隔离意图：{ex.Message}");
+            }
+
+            _faultHook(FaultAfterQuarantineIntent);
+            _probeHook(ProbeQuarantineBeforeRename);
+
+            try { move.Rename(); }
+            catch (Exception ex) when (ex is not QuarantineFaultException)
+            {
+                if (!MovedAnyway(move, destination))
+                {
+                    item.Status = QuarantineStatus.Failed;
+                    item.Message = $"移动失败，文件仍在原路径：{Describe(ex)}";
+                    item.UpdatedAtUtc = DateTime.UtcNow;
+                    await _quarantine.UpdateAsync(item, ct);
+                    await LogAsync(source, FileOperationType.Quarantine, OperationResultType.Failed, item.Message);
+                    return new QuarantineOutcome(QuarantineStatus.Failed, item.Message, item);
+                }
+            }
+
+            _faultHook(FaultAfterQuarantineMove);
+
+            bool confirmed;
+            try { confirmed = move.TargetHoldsMovedObject(); }
+            catch (Exception ex)
+            {
+                item.Status = QuarantineStatus.NeedsReview;
+                item.Message = $"文件已移动但无法复核身份：{Describe(ex)}";
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                await _quarantine.UpdateAsync(item, ct);
+                return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
+            }
+
+            if (!confirmed)
+            {
+                item.Status = QuarantineStatus.NeedsReview;
+                item.Message = $"文件已离开原路径，但隔离位置未确认是同一对象（内核报告位置：{move.FinalPath}）；待核查，未覆盖任何文件。";
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                await _quarantine.UpdateAsync(item, ct);
+                await LogAsync(source, FileOperationType.Quarantine, OperationResultType.QuarantineNeedsReview, item.Message);
+                return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
+            }
+
+            item.Status = QuarantineStatus.Quarantined;
+            item.Message = File.Exists(source)
+                ? "已移入隔离区；原路径已被其他对象占用。文件仍在原盘，未释放磁盘空间。"
+                : "已移入隔离区；文件仍在原盘，未释放磁盘空间。";
             item.UpdatedAtUtc = DateTime.UtcNow;
             await _quarantine.UpdateAsync(item, ct);
-            await LogAsync(source, FileOperationType.Quarantine, OperationResultType.Failed, item.Message);
-            return new QuarantineOutcome(QuarantineStatus.Failed, item.Message, item);
+            await RemoveIndexAsync(source);
+            await LogAsync(source, FileOperationType.Quarantine, OperationResultType.Success,
+                $"已隔离到 {destination}；未释放磁盘空间。");
+            return new QuarantineOutcome(QuarantineStatus.Quarantined, item.Message, item);
         }
-
-        _faultHook(FaultAfterQuarantineMove);
-
-        Identity moved;
-        try { moved = ComputeIdentity(destination); }
-        catch (Exception ex)
-        {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = $"文件已移动但无法复核身份：{ex.Message}";
-            await _quarantine.UpdateAsync(item, ct);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
-        }
-
-        if (!moved.Matches(identity))
-        {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = "隔离文件身份与源文件不一致，待核查；未覆盖任何文件。";
-            item.UpdatedAtUtc = DateTime.UtcNow;
-            await _quarantine.UpdateAsync(item, ct);
-            await LogAsync(source, FileOperationType.Quarantine, OperationResultType.QuarantineNeedsReview, item.Message);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
-        }
-
-        item.Status = QuarantineStatus.Quarantined;
-        item.Message = "已移入隔离区；文件仍在原盘，未释放磁盘空间。";
-        item.UpdatedAtUtc = DateTime.UtcNow;
-        await _quarantine.UpdateAsync(item, ct);
-        await RemoveIndexAsync(source);
-        await LogAsync(source, FileOperationType.Quarantine, OperationResultType.Success,
-            $"已隔离到 {destination}；未释放磁盘空间。");
-        return new QuarantineOutcome(QuarantineStatus.Quarantined, item.Message, item);
     }
 
     private async Task<QuarantineOutcome> RestoreCoreAsync(string id, CancellationToken ct)
@@ -221,107 +272,117 @@ public sealed class QuarantineService : IQuarantineService
         if (item.Status == QuarantineStatus.Restored)
             return new QuarantineOutcome(QuarantineStatus.Restored, "该文件已还原。", item);
 
-        if (!File.Exists(item.QuarantinePath))
+        // Open the quarantined object once and keep the handle through verification, the rename and the check after it.
+        VerifiedFileMove move;
+        try { move = VerifiedFileMove.Open(_fileSystem, item.QuarantinePath, requireIdentity: false); }
+        catch (FileObjectException ex) when (ex.IsNotFound)
         {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = "隔离位置不存在该文件，待核查；未执行覆盖或清除。";
-            item.UpdatedAtUtc = DateTime.UtcNow;
-            await _quarantine.UpdateAsync(item, ct);
-            await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineNeedsReview, item.Message);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
+            return await ReviewAsync(item, "隔离位置不存在该文件，待核查；未执行覆盖或清除。", ct);
         }
-
-        Identity quarantineIdentity;
-        try { quarantineIdentity = ComputeIdentity(item.QuarantinePath); }
+        catch (MoveRejectedException ex) { return await ReviewAsync(item, $"{ex.Message}未执行还原。", ct); }
         catch (Exception ex)
         {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = $"无法读取隔离文件身份：{ex.Message}";
-            await _quarantine.UpdateAsync(item, ct);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
+            return await ReviewAsync(item, FileObjectException.IsSharingConflict(ex)
+                ? "隔离文件正被其他进程占用（共享冲突）；未执行还原，可稍后重试。"
+                : $"无法打开隔离文件：{Describe(ex)}未执行还原。", ct);
         }
 
-        if (!quarantineIdentity.MatchesStored(item))
+        using (move)
         {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = "隔离文件身份与记录不一致，待核查；未执行还原。";
+            FileObjectIdentity? recorded = FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId);
+
+            // Object identity comes first when the record has one: a different object under the same name is not restored.
+            if (recorded is { } expected && (!move.Identity.HasValue || !move.Identity.Value.IsSameObject(expected)))
+                return await ReviewAsync(item, "隔离位置的对象标识与记录不一致（同名文件不是原隔离对象），待核查；未执行还原。", ct);
+
+            _probeHook(ProbeRestoreSourceLocked);
+
+            try { move.ReadContent(); }
+            catch (Exception ex) { return await ReviewAsync(item, $"无法读取隔离文件内容：{Describe(ex)}未执行还原。", ct); }
+
+            if (!move.ContentMatches(item.Size, item.Sha256))
+                return await ReviewAsync(item, "隔离文件内容与记录不一致，待核查；未执行还原。", ct);
+
+            // A record that predates object identity is now verified by content: bind the kernel identity to it.
+            bool legacyBinding = !recorded.HasValue && move.Identity.HasValue;
+            if (legacyBinding)
+            {
+                item.VolumeSerial = move.Identity!.Value.VolumeSerialHex;
+                item.FileId = move.Identity!.Value.FileIdHex;
+            }
+
+            if (File.Exists(item.SourcePath) || Directory.Exists(item.SourcePath))
+            {
+                item.Status = QuarantineStatus.Conflict;
+                item.Message = "原路径已有同名文件；隔离文件与原文件均保留，未覆盖。移开冲突文件后可重试还原。";
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                await _quarantine.UpdateAsync(item, ct);
+                await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineConflict, item.Message);
+                return new QuarantineOutcome(QuarantineStatus.Conflict, item.Message, item);
+            }
+
+            string? parent = Path.GetDirectoryName(item.SourcePath);
+            if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
+            {
+                item.Status = QuarantineStatus.Conflict;
+                item.Message = "原路径父目录不存在；隔离文件保留，未覆盖或重建目录。";
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                await _quarantine.UpdateAsync(item, ct);
+                return new QuarantineOutcome(QuarantineStatus.Conflict, item.Message, item);
+            }
+
+            try { move.SetTarget(parent, item.SourcePath); }
+            catch (MoveRejectedException ex)
+            {
+                return await ConflictAsync(item, $"{ex.Message}隔离文件保留，未执行还原。", ct);
+            }
+            catch (Exception ex)
+            {
+                return FileObjectException.IsSharingConflict(ex)
+                    ? await ConflictAsync(item, "原路径父目录正被其他进程独占（共享冲突）；隔离文件保留，可稍后重试还原。", ct)
+                    : await ReviewAsync(item, $"无法验证原路径父目录：{Describe(ex)}未执行还原。", ct);
+            }
+
+            item.Status = QuarantineStatus.PendingRestore;
+            item.Message = legacyBinding ? $"还原意图已持久化；文件尚未移动。{LegacyBindingNote}" : "还原意图已持久化；文件尚未移动。";
             item.UpdatedAtUtc = DateTime.UtcNow;
             await _quarantine.UpdateAsync(item, ct);
-            await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineNeedsReview, item.Message);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
-        }
+            await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantinePending, item.Message);
 
-        if (File.Exists(item.SourcePath) || Directory.Exists(item.SourcePath))
-        {
-            item.Status = QuarantineStatus.Conflict;
-            item.Message = "原路径已有同名文件；隔离文件与原文件均保留，未覆盖。移开冲突文件后可重试还原。";
+            _faultHook(FaultAfterRestoreIntent);
+            _probeHook(ProbeRestoreBeforeRename);
+
+            try { move.Rename(); }
+            catch (Exception ex) when (ex is not QuarantineFaultException)
+            {
+                if (!MovedAnyway(move, item.SourcePath))
+                {
+                    if (FileObjectException.IsCollision(ex))
+                        return await ConflictAsync(item, "原路径在还原期间出现同名文件；两份文件均保留，未覆盖。移开后可重试还原。", ct);
+                    return await ReviewAsync(item, $"还原移动失败，隔离文件仍在：{Describe(ex)}", ct);
+                }
+            }
+
+            _faultHook(FaultAfterRestoreMove);
+
+            bool confirmed;
+            try { confirmed = move.TargetHoldsMovedObject(); }
+            catch (Exception ex) { return await ReviewAsync(item, $"文件已移回但无法复核身份：{Describe(ex)}", ct); }
+
+            if (!confirmed)
+            {
+                return await ReviewAsync(item,
+                    $"原路径未确认是同一对象（内核报告位置：{move.FinalPath}）；待核查，未覆盖任何文件。", ct);
+            }
+
+            item.Status = QuarantineStatus.Restored;
+            item.Message = "已还原到原路径。";
             item.UpdatedAtUtc = DateTime.UtcNow;
             await _quarantine.UpdateAsync(item, ct);
-            await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineConflict, item.Message);
-            return new QuarantineOutcome(QuarantineStatus.Conflict, item.Message, item);
+            await UpsertIndexAsync(item.SourcePath);
+            await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.Success, "已从隔离区还原。");
+            return new QuarantineOutcome(QuarantineStatus.Restored, item.Message, item);
         }
-
-        string? parent = Path.GetDirectoryName(item.SourcePath);
-        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
-        {
-            item.Status = QuarantineStatus.Conflict;
-            item.Message = "原路径父目录不存在；隔离文件保留，未覆盖或重建目录。";
-            item.UpdatedAtUtc = DateTime.UtcNow;
-            await _quarantine.UpdateAsync(item, ct);
-            return new QuarantineOutcome(QuarantineStatus.Conflict, item.Message, item);
-        }
-
-        item.Status = QuarantineStatus.PendingRestore;
-        item.Message = "还原意图已持久化；文件尚未移动。";
-        item.UpdatedAtUtc = DateTime.UtcNow;
-        await _quarantine.UpdateAsync(item, ct);
-        await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantinePending, item.Message);
-
-        _faultHook(FaultAfterRestoreIntent);
-
-        try
-        {
-            MoveWithHeldIdentity(item.QuarantinePath, item.SourcePath, item.Sha256);
-        }
-        catch (Exception ex) when (ex is not QuarantineFaultException)
-        {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = $"还原移动失败，隔离文件仍在：{ex.Message}";
-            item.UpdatedAtUtc = DateTime.UtcNow;
-            await _quarantine.UpdateAsync(item, ct);
-            await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineNeedsReview, item.Message);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
-        }
-
-        _faultHook(FaultAfterRestoreMove);
-
-        Identity restored;
-        try { restored = ComputeIdentity(item.SourcePath); }
-        catch (Exception ex)
-        {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = $"文件已移回但无法复核身份：{ex.Message}";
-            await _quarantine.UpdateAsync(item, ct);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
-        }
-
-        if (!restored.MatchesStored(item))
-        {
-            item.Status = QuarantineStatus.NeedsReview;
-            item.Message = "还原后的文件身份不一致，待核查；未覆盖任何文件。";
-            item.UpdatedAtUtc = DateTime.UtcNow;
-            await _quarantine.UpdateAsync(item, ct);
-            await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineNeedsReview, item.Message);
-            return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
-        }
-
-        item.Status = QuarantineStatus.Restored;
-        item.Message = "已还原到原路径。";
-        item.UpdatedAtUtc = DateTime.UtcNow;
-        await _quarantine.UpdateAsync(item, ct);
-        await UpsertIndexAsync(item.SourcePath);
-        await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.Success, "已从隔离区还原。");
-        return new QuarantineOutcome(QuarantineStatus.Restored, item.Message, item);
     }
 
     public async Task<QuarantineReconcileReport> ReconcileAsync(CancellationToken cancellationToken = default)
@@ -335,22 +396,28 @@ public sealed class QuarantineService : IQuarantineService
             foreach (var item in items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                bool sourceExists = File.Exists(item.SourcePath);
-                bool quarantineExists = File.Exists(item.QuarantinePath);
-                bool sourceMatches = false, quarantineMatches = false;
-
-                try
-                {
-                    if (sourceExists) sourceMatches = ComputeIdentity(item.SourcePath).MatchesStored(item);
-                    if (quarantineExists) quarantineMatches = ComputeIdentity(item.QuarantinePath).MatchesStored(item);
-                }
-                catch
-                {
-                    // Unreadable identity means the state is not safe to advance.
-                }
+                FileObjectIdentity? recorded = FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId);
+                EndState source = InspectEnd(item.SourcePath, recorded, item);
+                EndState quarantinedEnd = InspectEnd(item.QuarantinePath, recorded, item);
+                bool sourceExists = source.ExistsAsFile, quarantineExists = quarantinedEnd.ExistsAsFile;
+                bool sourceMatches = source.Matches, quarantineMatches = quarantinedEnd.Matches;
 
                 var before = item.Status;
                 string message = item.Message ?? string.Empty;
+
+                // A record that predates object identity is bound as soon as one end is verified by content.
+                bool bound = false;
+                if (!recorded.HasValue)
+                {
+                    FileObjectIdentity? learned = source.Matches ? source.Identity : quarantinedEnd.Matches ? quarantinedEnd.Identity : null;
+                    if (learned.HasValue)
+                    {
+                        item.VolumeSerial = learned.Value.VolumeSerialHex;
+                        item.FileId = learned.Value.FileIdHex;
+                        bound = true;
+                        if (!message.Contains(LegacyBindingNote, StringComparison.Ordinal)) message += LegacyBindingNote;
+                    }
+                }
 
                 switch (item.Status)
                 {
@@ -425,20 +492,24 @@ public sealed class QuarantineService : IQuarantineService
                         break;
                 }
 
-                if (before != item.Status || !string.Equals(message, item.Message, StringComparison.Ordinal))
+                bool stateChanged = before != item.Status || !string.Equals(message, item.Message, StringComparison.Ordinal);
+                if (stateChanged || bound)
                 {
                     item.Message = message;
                     item.UpdatedAtUtc = DateTime.UtcNow;
                     await _quarantine.UpdateAsync(item, cancellationToken);
-                    await LogAsync(item.SourcePath, FileOperationType.Quarantine,
-                        item.Status switch
-                        {
-                            QuarantineStatus.Quarantined => OperationResultType.Success,
-                            QuarantineStatus.Restored => OperationResultType.Success,
-                            QuarantineStatus.Conflict => OperationResultType.QuarantineConflict,
-                            QuarantineStatus.NeedsReview => OperationResultType.QuarantineNeedsReview,
-                            _ => OperationResultType.QuarantinePending
-                        }, "启动恢复：" + message);
+                    if (stateChanged)
+                    {
+                        await LogAsync(item.SourcePath, FileOperationType.Quarantine,
+                            item.Status switch
+                            {
+                                QuarantineStatus.Quarantined => OperationResultType.Success,
+                                QuarantineStatus.Restored => OperationResultType.Success,
+                                QuarantineStatus.Conflict => OperationResultType.QuarantineConflict,
+                                QuarantineStatus.NeedsReview => OperationResultType.QuarantineNeedsReview,
+                                _ => OperationResultType.QuarantinePending
+                            }, "启动恢复：" + message);
+                    }
                 }
 
                 switch (item.Status)
@@ -457,26 +528,88 @@ public sealed class QuarantineService : IQuarantineService
         finally { _gate.Release(); }
     }
 
-    private static Identity ComputeIdentity(string path)
+    private readonly record struct EndState(bool ExistsAsFile, bool Matches, FileObjectIdentity? Identity);
+
+    /// <summary>
+    /// Looks at one end of a record through an inspection handle. A directory or reparse point counts
+    /// as absent, as File.Exists did before; anything that exists but cannot be verified never matches.
+    /// With a recorded object identity the kernel file id must agree before the content is hashed.
+    /// </summary>
+    private EndState InspectEnd(string path, FileObjectIdentity? recorded, QuarantineItem item)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
-        long size = stream.Length;
-        string sha = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
-        return new Identity(size, sha);
+        SafeFileHandle? handle;
+        try { handle = _fileSystem.TryOpenForInspection(path); }
+        catch (Exception) { return new EndState(true, false, null); }
+        if (handle is null) return new EndState(false, false, null);
+
+        using (handle)
+        {
+            try
+            {
+                FileObjectAttributes attributes = _fileSystem.GetAttributes(handle);
+                if (attributes.IsDirectory || attributes.IsReparsePoint) return new EndState(false, false, null);
+
+                FileObjectIdentity? identity = null;
+                try { identity = _fileSystem.GetIdentity(handle); }
+                catch (FileObjectException) { }
+
+                if (recorded.HasValue && (!identity.HasValue || !identity.Value.IsSameObject(recorded.Value)))
+                    return new EndState(true, false, null);
+
+                string hash = _fileSystem.ComputeSha256(handle, out long size);
+                bool matches = size == item.Size && string.Equals(hash, item.Sha256, StringComparison.OrdinalIgnoreCase);
+                return new EndState(true, matches, matches ? identity : null);
+            }
+            catch (Exception)
+            {
+                // Unreadable content means the state is not safe to advance.
+                return new EndState(true, false, null);
+            }
+        }
     }
 
-    private static void MoveWithHeldIdentity(string source, string destination, string expectedSha256)
+    // Asks the kernel where the object is after a failed rename call; a failed call normally leaves it in place.
+    private static bool MovedAnyway(VerifiedFileMove move, string expectedPath)
     {
-        // Hold the source object open while renaming. Windows allows the rename when the handle
-        // shares delete access; the handle keeps the checked object alive until the move returns.
-        using var hold = new FileStream(source, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
-        hold.Position = 0;
-        string actual = Convert.ToHexString(SHA256.HashData(hold)).ToLowerInvariant();
-        if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Source identity changed before move.");
-        File.Move(source, destination, overwrite: false);
+        try { move.RefreshFinalPath(); }
+        catch (Exception) { return false; }
+        return VerifiedFileMove.PathsEqual(move.FinalPath, expectedPath);
+    }
+
+    private static string OpenFailure(Exception ex)
+    {
+        if (ex is FileObjectException failure)
+        {
+            if (failure.IsNotFound) return "文件不存在。";
+            if (failure.IsSharingViolation) return "文件正被其他进程占用（共享冲突）；未移入隔离区，文件保留在原位。";
+            if (failure.IsIdentityUnsupported)
+                return "该卷的文件系统不提供稳定的对象标识，无法保证重启后的身份核对；未移入隔离区，文件保留在原位。";
+            return $"无法以重命名所需的访问权打开文件（{failure.CodeText}）；未移入隔离区，文件保留在原位。";
+        }
+        return $"无法打开文件：{ex.Message}；未移入隔离区，文件保留在原位。";
+    }
+
+    private static string Describe(Exception ex)
+        => ex is FileObjectException failure ? $"{failure.Message}（{failure.CodeText}）" : $"{ex.Message}；";
+
+    private async Task<QuarantineOutcome> ReviewAsync(QuarantineItem item, string message, CancellationToken ct)
+    {
+        item.Status = QuarantineStatus.NeedsReview;
+        item.Message = message;
+        item.UpdatedAtUtc = DateTime.UtcNow;
+        await _quarantine.UpdateAsync(item, ct);
+        await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineNeedsReview, item.Message);
+        return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
+    }
+
+    private async Task<QuarantineOutcome> ConflictAsync(QuarantineItem item, string message, CancellationToken ct)
+    {
+        item.Status = QuarantineStatus.Conflict;
+        item.Message = message;
+        item.UpdatedAtUtc = DateTime.UtcNow;
+        await _quarantine.UpdateAsync(item, ct);
+        await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineConflict, item.Message);
+        return new QuarantineOutcome(QuarantineStatus.Conflict, item.Message, item);
     }
 
     private async Task RemoveIndexAsync(string path)
@@ -526,14 +659,5 @@ public sealed class QuarantineService : IQuarantineService
             });
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Audit log failed: {ex.Message}"); }
-    }
-
-    private readonly record struct Identity(long Size, string Sha256)
-    {
-        public bool Matches(Identity other) => Size == other.Size &&
-            string.Equals(Sha256, other.Sha256, StringComparison.OrdinalIgnoreCase);
-
-        public bool MatchesStored(QuarantineItem item) => Size == item.Size &&
-            string.Equals(Sha256, item.Sha256, StringComparison.OrdinalIgnoreCase);
     }
 }
