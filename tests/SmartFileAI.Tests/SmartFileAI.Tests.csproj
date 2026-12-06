@@ -35,5 +35,7 @@
     <Compile Include="..\..\src\SmartFileAI.UI\Services\IMainUiInteraction.cs" Link="Main\Services\IMainUiInteraction.cs" />
     <Compile Include="..\..\src\SmartFileAI.UI\ViewModels\DirectoryNodeViewModel.cs" Link="Main\ViewModels\DirectoryNodeViewModel.cs" />
     <Compile Include="..\..\src\SmartFileAI.UI\ViewModels\MainViewModel.cs" Link="Main\ViewModels\MainViewModel.cs" />
+    <Compile Include="..\..\src\SmartFileAI.UI\Services\IPurgeConfirmation.cs" Link="Quarantine\Services\IPurgeConfirmation.cs" />
+    <Compile Include="..\..\src\SmartFileAI.UI\ViewModels\QuarantineViewModel.cs" Link="Quarantine\ViewModels\QuarantineViewModel.cs" />
   </ItemGroup>
 </Project>
