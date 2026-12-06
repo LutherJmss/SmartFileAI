@@ -3,7 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:SmartFileAI.UI.ViewModels"
         Title="SmartFile AI" Height="760" Width="1280" MinHeight="600" MinWidth="980"
-        WindowStartupLocation="CenterScreen" Closing="Window_Closing">
+        WindowStartupLocation="CenterScreen" Closing="Window_Closing"
+        Style="{StaticResource AppWindowStyle}"
+        FocusManager.FocusedElement="{Binding ElementName=DirectoryTree}">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -11,109 +13,535 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="#F3F4F6" BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="14,10">
+        <!-- ===== 顶部暗色精密指挥台（方案 B 视觉冲击 + 方案 C 步骤秩序） ===== -->
+        <Border Grid.Row="0" Background="{StaticResource DeckBrush}" BorderBrush="{StaticResource DeckBorderBrush}" BorderThickness="0,0,0,1">
             <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="SmartFile AI" FontSize="18" FontWeight="Bold" Foreground="#1F2937" VerticalAlignment="Center" Margin="0,0,24,0" />
-                <Grid Grid.Column="1" HorizontalAlignment="Stretch" Margin="0,0,8,0">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBox Text="{Binding SearchKeyword, UpdateSourceTrigger=PropertyChanged}" VerticalContentAlignment="Center" Padding="8,4">
-                        <TextBox.InputBindings><KeyBinding Key="Enter" Command="{Binding SearchCommand}" /></TextBox.InputBindings>
-                    </TextBox>
-                    <Button Grid.Column="1" Content="搜索" Command="{Binding SearchCommand}" Padding="14,6" />
-                    <ComboBox Grid.Column="2" ItemsSource="{Binding SortOptions}"
-                              SelectedValue="{Binding SelectedSortMode, Mode=TwoWay}"
-                              SelectedValuePath="Mode" DisplayMemberPath="DisplayName"
-                              MinWidth="165" Margin="8,0,0,0" VerticalAlignment="Center"
-                              ToolTip="文件排序" />
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- 指挥台第一层：品牌 + 瑞士流程步骤条 + 功能窗口入口 -->
+                <Border Grid.Row="0" BorderBrush="#1C2532" BorderThickness="0,0,0,1" Padding="18,11">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="28" Height="28" CornerRadius="6" Background="{StaticResource CyanSubtleDarkBrush}"
+                                    BorderBrush="{StaticResource CyanBorderDarkBrush}" BorderThickness="1" Margin="0,0,10,0">
+                                <Path Data="{StaticResource IconShield}" Width="16" Height="16" Stretch="Uniform"
+                                      Stroke="{StaticResource CyanBrush}" StrokeThickness="1.5" Fill="Transparent"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="SmartFile AI" FontSize="16" FontWeight="Bold" Foreground="{StaticResource DeckTextPrimaryBrush}" />
+                                <TextBlock Text="LOCAL INDEX · READ-ONLY ANALYSIS · VERIFIED QUARANTINE"
+                                           FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                                           Foreground="{StaticResource DeckTextMutedBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 瑞士编号步骤指示条 -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,0">
+                            <TextBlock Text="01" FontFamily="{StaticResource MonoFont}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="选择目录" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}" Margin="5,0,12,0" VerticalAlignment="Center" />
+                            <TextBlock Text="→" FontSize="11" Foreground="{StaticResource DeckTextMutedBrush}" Margin="0,0,12,0" VerticalAlignment="Center" />
+                            <TextBlock Text="02" FontFamily="{StaticResource MonoFont}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="确认范围" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}" Margin="5,0,12,0" VerticalAlignment="Center" />
+                            <TextBlock Text="→" FontSize="11" Foreground="{StaticResource DeckTextMutedBrush}" Margin="0,0,12,0" VerticalAlignment="Center" />
+                            <TextBlock Text="03" FontFamily="{StaticResource MonoFont}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="扫描索引" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}" Margin="5,0,12,0" VerticalAlignment="Center" />
+                            <TextBlock Text="→" FontSize="11" Foreground="{StaticResource DeckTextMutedBrush}" Margin="0,0,12,0" VerticalAlignment="Center" />
+                            <TextBlock Text="04" FontFamily="{StaticResource MonoFont}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="建议与隔离" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}" Margin="5,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="安全清理" Command="{Binding OpenCleanupExplorerCommand}" Style="{StaticResource DeckGhostButton}"
+                                    Margin="0,0,8,0" ToolTip="分析过程只读：评估当前选中目录的清理建议，可预览后批量移入隔离区（不执行永久删除）。" />
+                            <Button Content="隔离区" Command="{Binding OpenQuarantineCommand}" Style="{StaticResource DeckGhostButton}"
+                                    ToolTip="查看已隔离的文件、还原到原路径或经二次确认后永久删除。" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- 指挥台第二层：扫描范围遥测栏 + 动作控制 + 等宽计数仪表 -->
+                <Grid Grid.Row="1" Margin="18,14,18,14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" MinWidth="360" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 状态徽章行 -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,16,6">
+                        <TextBlock Text="02 · 扫描范围" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Bold"
+                                   Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <Border Margin="0,0,6,0" AutomationProperties.AutomationId="ScanStateBadge">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource DeckBadge}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ScanState}" Value="Scanning">
+                                            <Setter Property="Background" Value="{StaticResource CyanSubtleDarkBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource CyanBorderDarkBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource CyanBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding ScanState}" Value="Completed">
+                                            <Setter Property="Background" Value="{StaticResource DeckSuccessBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckSuccessBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckSuccessTextBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding ScanState}" Value="Failed">
+                                            <Setter Property="Background" Value="{StaticResource DeckWarningBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckWarningBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckWarningTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock>
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="就绪" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ScanState}" Value="Scanning"><Setter Property="Text" Value="扫描中" /></DataTrigger>
+                                            <DataTrigger Binding="{Binding ScanState}" Value="Completed"><Setter Property="Text" Value="扫描完成" /></DataTrigger>
+                                            <DataTrigger Binding="{Binding ScanState}" Value="Cancelled"><Setter Property="Text" Value="已取消" /></DataTrigger>
+                                            <DataTrigger Binding="{Binding ScanState}" Value="Failed"><Setter Property="Text" Value="未完成" /></DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Border>
+                        <Border Style="{StaticResource DeckBadge}" Background="{StaticResource DeckWarningBgBrush}"
+                                BorderBrush="{StaticResource DeckWarningBorderBrush}" TextElement.Foreground="{StaticResource DeckWarningTextBrush}"
+                                Visibility="{Binding ScanHadWarnings, Converter={StaticResource BoolToVisConverter}}"
+                                ToolTip="扫描时有无法读取的项目被跳过；结果不完整，详情见下方状态。" Margin="0,0,6,0">
+                            <TextBlock Text="有跳过项" />
+                        </Border>
+                        <Border Visibility="{Binding IndexFreshnessText, Converter={StaticResource NullToVisConverter}}">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource DeckBadge}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsIndexStale}" Value="True">
+                                            <Setter Property="Background" Value="{StaticResource DeckWarningBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckWarningBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckWarningTextBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsIndexStale}" Value="False">
+                                            <Setter Property="Background" Value="{StaticResource DeckSuccessBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckSuccessBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckSuccessTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="{Binding IndexFreshnessText}" AutomationProperties.AutomationId="IndexFreshnessBadge" />
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 当前绝对路径（高对比等宽字） -->
+                    <Grid Grid.Row="1" Margin="0,2,20,4">
+                        <TextBox Text="{Binding ScopeDisplayPath, Mode=OneWay}" Style="{StaticResource DeckSelectableText}"
+                                 FontSize="15.5" FontWeight="SemiBold"
+                                 AutomationProperties.AutomationId="ScanScopePath" AutomationProperties.Name="当前扫描范围"
+                                 Visibility="{Binding HasScopePath, Converter={StaticResource BoolToVisConverter}}" />
+                        <TextBlock Text="（请在左侧目录树中选择扫描范围）" FontSize="14" Foreground="{StaticResource DeckTextMutedBrush}"
+                                   Visibility="{Binding HasScopePath, Converter={StaticResource InverseBoolToVisConverter}}" />
+                    </Grid>
+
+                    <!-- 范围引导 + 实时状态 -->
+                    <TextBlock Grid.Row="2" Text="{Binding ScopeHint}" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}"
+                               TextWrapping="Wrap" Margin="0,0,20,6" />
+
+                    <StackPanel Grid.Row="3" Margin="0,2,20,0">
+                        <ProgressBar IsIndeterminate="{Binding IsScanning}" Margin="0,0,0,6"
+                                     Visibility="{Binding IsScanning, Converter={StaticResource BoolToVisConverter}}"
+                                     AutomationProperties.Name="扫描进度" />
+                        <TextBlock Text="{Binding StatusMessage}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding StatusMessage}" AutomationProperties.AutomationId="StatusMessage">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{StaticResource CyanBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ScanHadWarnings}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource DeckWarningTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+
+                    <!-- 右侧：主扫描操作 + 精密遥测计数块 -->
+                    <StackPanel Grid.Row="0" Grid.RowSpan="4" Grid.Column="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,12">
+                            <Button Content="03 · 开始扫描" Command="{Binding StartScanCommand}" Style="{StaticResource DeckPrimaryButton}"
+                                    MinWidth="122" Height="34" Margin="0,0,8,0"
+                                    AutomationProperties.AutomationId="StartScanButton" AutomationProperties.Name="开始扫描"
+                                    ToolTip="扫描左侧显示的绝对路径范围并更新本地索引。" />
+                            <Button Content="终止扫描" Command="{Binding CancelScanCommand}" MinWidth="92" Height="34"
+                                    AutomationProperties.AutomationId="CancelScanButton">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource DeckGhostButton}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsScanning}" Value="False">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </StackPanel>
+
+                        <!-- 遥测数据卡 -->
+                        <Border Background="{StaticResource DeckSurfaceBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
+                                BorderThickness="1" CornerRadius="4" Padding="14,8">
+                            <StackPanel Orientation="Horizontal">
+                                <StackPanel Margin="0,0,20,0" MinWidth="56">
+                                    <TextBlock Text="FILES" Style="{StaticResource DeckLabelText}" />
+                                    <TextBlock Text="{Binding ScannedFileCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
+                                               Foreground="{StaticResource DeckSuccessTextBrush}" AutomationProperties.AutomationId="ScannedFileCount" />
+                                </StackPanel>
+                                <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
+                                <StackPanel Margin="0,0,20,0" MinWidth="56">
+                                    <TextBlock Text="DIRS" Style="{StaticResource DeckLabelText}" />
+                                    <TextBlock Text="{Binding ScannedDirCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
+                                               Foreground="{StaticResource CyanBrush}" AutomationProperties.AutomationId="ScannedDirCount" />
+                                </StackPanel>
+                                <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
+                                <StackPanel MinWidth="72">
+                                    <TextBlock Text="SIZE" Style="{StaticResource DeckLabelText}" />
+                                    <TextBlock Text="{Binding ScannedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
+                                               Foreground="{StaticResource DeckWarningTextBrush}" AutomationProperties.AutomationId="ScannedTotalBytes" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                 </Grid>
-                <StackPanel Grid.Column="2" Orientation="Horizontal">
-                    <Button Content="安全清理" Command="{Binding OpenCleanupExplorerCommand}" Padding="12,6" Margin="0,0,8,0" />
-                    <Button Content="开始扫描" Command="{Binding StartScanCommand}" Padding="12,6" Margin="0,0,8,0" />
-                    <Button Content="终止扫描" Command="{Binding CancelScanCommand}" Padding="12,6" Margin="0,0,14,0" />
-                    <Button Content="移入隔离区" Command="{Binding QuarantineSelectedFileCommand}" Padding="12,6" Margin="0,0,8,0" />
-                    <Button Content="隔离区" Command="{Binding OpenQuarantineCommand}" Padding="12,6" />
-                </StackPanel>
             </Grid>
         </Border>
 
+        <!-- ===== 瑞士网格三栏工作区（方案 C：1px 清晰结构线，暖白侧栏 + 纯白列表） ===== -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="260" MinWidth="180" />
-                <ColumnDefinition Width="4" />
+                <ColumnDefinition Width="248" MinWidth="180" />
+                <ColumnDefinition Width="1" />
                 <ColumnDefinition Width="*" MinWidth="360" />
-                <ColumnDefinition Width="4" />
-                <ColumnDefinition Width="300" MinWidth="220" />
+                <ColumnDefinition Width="1" />
+                <ColumnDefinition Width="296" MinWidth="230" />
             </Grid.ColumnDefinitions>
 
-            <DockPanel Grid.Column="0" Background="#FAFAFA">
-                <Border DockPanel.Dock="Top" Padding="10,8" Background="#E5E7EB"><TextBlock Text="计算机存储设备" FontWeight="Bold" /></Border>
-                <TreeView ItemsSource="{Binding RootDrives}" SelectedItemChanged="TreeView_SelectedItemChanged" BorderThickness="0" Padding="4">
+            <!-- 左栏：目录树（暖白纸感背景） -->
+            <DockPanel Grid.Column="0" Background="{StaticResource SurfaceAltBrush}">
+                <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="01" Style="{StaticResource StepIndexText}" />
+                        <TextBlock Text="目录树 · 存储设备" Style="{StaticResource StepText}" />
+                    </StackPanel>
+                </Border>
+                <TreeView x:Name="DirectoryTree" ItemsSource="{Binding RootDrives}" SelectedItemChanged="TreeView_SelectedItemChanged"
+                          AutomationProperties.Name="目录树">
+                    <TreeView.Resources>
+                        <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#E0F2FE" />
+                        <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#0C4A6E" />
+                        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#E0F2FE" />
+                        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#0C4A6E" />
+                    </TreeView.Resources>
                     <TreeView.ItemContainerStyle>
                         <Style TargetType="{x:Type TreeViewItem}">
                             <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
                             <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+                            <Setter Property="Padding" Value="3,4" />
+                            <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}" />
+                            <Setter Property="ToolTip" Value="{Binding FullPath}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding FullPath}" Value="">
+                                    <Setter Property="ToolTip" Value="{x:Null}" />
+                                    <Setter Property="Focusable" Value="False" />
+                                </DataTrigger>
+                            </Style.Triggers>
                         </Style>
                     </TreeView.ItemContainerStyle>
                     <TreeView.ItemTemplate>
                         <HierarchicalDataTemplate DataType="{x:Type vm:DirectoryNodeViewModel}" ItemsSource="{Binding Children}">
-                            <StackPanel Orientation="Horizontal" Margin="2"><TextBlock Text="{Binding Icon}" Margin="0,0,6,0"/><TextBlock Text="{Binding Name}"/></StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="2,0">
+                                <!-- 原生 16px 矢量图标替代 Emoji -->
+                                <Path x:Name="NodeIcon" Width="15" Height="15" Stretch="Uniform" Margin="0,0,7,0"
+                                      VerticalAlignment="Center" StrokeThickness="1.35" Fill="Transparent">
+                                    <Path.Style>
+                                        <Style TargetType="Path">
+                                            <Setter Property="Data" Value="{StaticResource IconFolder}" />
+                                            <Setter Property="Stroke" Value="#B45309" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsDrive}" Value="True">
+                                                    <Setter Property="Data" Value="{StaticResource IconDrive}" />
+                                                    <Setter Property="Stroke" Value="#0369A1" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding FullPath}" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Path.Style>
+                                </Path>
+                                <TextBlock x:Name="NameText" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="{Binding Name}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding FullPath}" Value="">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+                                                    <Setter Property="FontStyle" Value="Italic" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Name}" Value="Loading...">
+                                                    <Setter Property="Text" Value="加载中…" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
                         </HierarchicalDataTemplate>
                     </TreeView.ItemTemplate>
                 </TreeView>
             </DockPanel>
-            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="#E5E7EB" />
 
-            <DataGrid Grid.Column="2" ItemsSource="{Binding CurrentFiles}" SelectedItem="{Binding SelectedFile, Mode=TwoWay}"
-                      AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal" HeadersVisibility="Column"
-                      BorderThickness="0" RowHeight="28" SelectionMode="Single">
-                <DataGrid.ContextMenu>
-                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                        <MenuItem Header="移入隔离区 (Delete)" Command="{Binding QuarantineSelectedFileCommand}" />
-                    </ContextMenu>
-                </DataGrid.ContextMenu>
-                <DataGrid.InputBindings>
-                    <KeyBinding Key="Delete" Command="{Binding QuarantineSelectedFileCommand}" />
-                </DataGrid.InputBindings>
-                <DataGrid.Columns>
-                    <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="2*" />
-                    <DataGridTextColumn Header="大小" Binding="{Binding Size, Converter={StaticResource FileSizeConverter}}" Width="100" />
-                    <DataGridTextColumn Header="类型" Binding="{Binding Extension}" Width="80" />
-                    <DataGridTextColumn Header="修改时间" Binding="{Binding ModifiedTime, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="150" />
-                    <DataGridTextColumn Header="完整路径" Binding="{Binding FullPath}" Width="3*" />
-                </DataGrid.Columns>
-            </DataGrid>
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{StaticResource BorderBrush}" ResizeBehavior="PreviousAndNext" />
 
-            <GridSplitter Grid.Column="3" HorizontalAlignment="Stretch" Background="#E5E7EB" />
-            <DockPanel Grid.Column="4" Background="#FAFAFA">
-                <Border DockPanel.Dock="Top" Padding="10,8" Background="#E5E7EB"><TextBlock Text="文件属性详情" FontWeight="Bold" /></Border>
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
-                    <StackPanel>
-                        <TextBlock Text="文件名" FontWeight="SemiBold"/><TextBlock Text="{Binding SelectedFile.Name, FallbackValue='(未选中)'}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                        <TextBlock Text="完整路径" FontWeight="SemiBold"/><TextBlock Text="{Binding SelectedFile.FullPath, FallbackValue=-}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                        <TextBlock Text="容量大小" FontWeight="SemiBold"/><TextBlock Text="{Binding SelectedFile.Size, Converter={StaticResource FileSizeConverter}, FallbackValue=-}" Margin="0,0,0,12"/>
-                        <TextBlock Text="文件类型" FontWeight="SemiBold"/><TextBlock Text="{Binding SelectedFile.Extension, FallbackValue=-}" Margin="0,0,0,12"/>
-                        <TextBlock Text="修改时间" FontWeight="SemiBold"/><TextBlock Text="{Binding SelectedFile.ModifiedTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}, FallbackValue=-}" Margin="0,0,0,12"/>
-                    </StackPanel>
-                </ScrollViewer>
+            <!-- 中栏：纯白文件列表 -->
+            <DockPanel Grid.Column="2" Background="{StaticResource SurfaceBrush}">
+                <Border DockPanel.Dock="Top" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                        BorderThickness="0,0,0,1" Padding="14,10">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                       Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center"
+                                       Text="{Binding CurrentFiles.Count, StringFormat='{}{0:N0} ITEMS'}" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="04" Style="{StaticResource StepIndexText}" />
+                                <TextBlock Text="文件列表与检索" Style="{StaticResource StepText}" />
+                            </StackPanel>
+                        </DockPanel>
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MinWidth="120" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Text="{Binding SearchKeyword, UpdateSourceTrigger=PropertyChanged}"
+                                     Tag="搜索已索引文件（范围：左侧选中目录）"
+                                     AutomationProperties.Name="搜索关键字" AutomationProperties.AutomationId="SearchBox">
+                                <TextBox.InputBindings><KeyBinding Key="Enter" Command="{Binding SearchCommand}" /></TextBox.InputBindings>
+                            </TextBox>
+                            <Button Grid.Column="1" Content="搜索" Command="{Binding SearchCommand}" Style="{StaticResource PrimaryButton}"
+                                    Margin="8,0,0,0" ToolTip="Enter" />
+                            <ComboBox Grid.Column="2" ItemsSource="{Binding SortOptions}"
+                                      SelectedValue="{Binding SelectedSortMode, Mode=TwoWay}"
+                                      SelectedValuePath="Mode" DisplayMemberPath="DisplayName"
+                                      MinWidth="156" Margin="8,0,0,0" VerticalAlignment="Stretch"
+                                      ToolTip="文件排序" AutomationProperties.Name="文件排序" />
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <Grid>
+                    <DataGrid x:Name="FileGrid" ItemsSource="{Binding CurrentFiles}" SelectedItem="{Binding SelectedFile, Mode=TwoWay}"
+                              AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                              AutomationProperties.Name="文件列表">
+                        <DataGrid.ContextMenu>
+                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                <MenuItem Header="移入隔离区… (Delete)" Command="{Binding QuarantineSelectedFileCommand}" />
+                            </ContextMenu>
+                        </DataGrid.ContextMenu>
+                        <DataGrid.InputBindings>
+                            <KeyBinding Key="Delete" Command="{Binding QuarantineSelectedFileCommand}" />
+                        </DataGrid.InputBindings>
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="名称" Width="2*" MinWidth="160" SortMemberPath="Name">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <Path DockPanel.Dock="Left" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"
+                                                  VerticalAlignment="Center" StrokeThickness="1.35" Fill="Transparent">
+                                                <Path.Style>
+                                                    <Style TargetType="Path">
+                                                        <Setter Property="Data" Value="{StaticResource IconFile}" />
+                                                        <Setter Property="Stroke" Value="#52525B" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsDirectory}" Value="True">
+                                                                <Setter Property="Data" Value="{StaticResource IconFolder}" />
+                                                                <Setter Property="Stroke" Value="#B45309" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Path.Style>
+                                            </Path>
+                                            <TextBlock Text="{Binding Name}" Style="{StaticResource CellTextWithTip}" />
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="大小" Binding="{Binding Size, Converter={StaticResource FileSizeConverter}}" Width="92"
+                                                SortMemberPath="Size" ElementStyle="{StaticResource CellMonoText}" />
+                            <DataGridTextColumn Header="类型" Binding="{Binding Extension}" Width="74" ElementStyle="{StaticResource CellTextMuted}" />
+                            <DataGridTextColumn Header="修改时间" Binding="{Binding ModifiedTime, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="142"
+                                                SortMemberPath="ModifiedTime" ElementStyle="{StaticResource CellMonoText}" />
+                            <DataGridTextColumn Header="完整路径" Binding="{Binding FullPath}" Width="3*" MinWidth="160"
+                                                ElementStyle="{StaticResource CellTextWithTip}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <TextBlock Margin="24,52,24,24" AutomationProperties.AutomationId="FileListEmptyState">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyStateText}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Setter Property="VerticalAlignment" Value="Top" />
+                                <Setter Property="Text" Value="没有匹配的已索引文件。搜索只在已扫描的索引中查找；可清空关键字查看目录内容。" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SearchKeyword}" Value="">
+                                        <Setter Property="Text" Value="此目录没有可显示的项目，或当前无法访问。" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding SelectedNode}" Value="{x:Null}">
+                                        <Setter Property="Text" Value="在左侧目录树中选择一个目录，这里会显示其中的文件。" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding CurrentFiles.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
+
+            <GridSplitter Grid.Column="3" HorizontalAlignment="Stretch" Background="{StaticResource BorderBrush}" ResizeBehavior="PreviousAndNext" />
+
+            <!-- 右栏：瑞士审计风格详情面板 -->
+            <DockPanel Grid.Column="4" Background="{StaticResource SurfaceAltBrush}">
+                <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}">
+                    <TextBlock Text="文件审计详情" Style="{StaticResource StepText}" />
+                </Border>
+                <Grid>
+                    <TextBlock Text="在文件列表中选中一项，查看完整属性与可逆隔离操作。" Style="{StaticResource EmptyStateText}"
+                               VerticalAlignment="Top" Margin="18,36,18,18"
+                               Visibility="{Binding SelectedFile, Converter={StaticResource NullToVisConverter}, ConverterParameter=Invert}" />
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                                  Visibility="{Binding SelectedFile, Converter={StaticResource NullToVisConverter}}">
+                        <StackPanel Margin="16,14,16,16">
+                            <TextBlock Text="{Binding SelectedFile.Name}" Style="{StaticResource SectionText}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                            <Border Margin="0,0,0,14">
+                                <Border.Style>
+                                    <Style TargetType="Border" BasedOn="{StaticResource Badge}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SelectedFile.IsDirectory}" Value="True">
+                                                <Setter Property="Background" Value="{StaticResource InfoBgBrush}" />
+                                                <Setter Property="BorderBrush" Value="{StaticResource InfoBorderBrush}" />
+                                                <Setter Property="TextElement.Foreground" Value="{StaticResource InfoBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock>
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="普通文件" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedFile.IsDirectory}" Value="True">
+                                                    <Setter Property="Text" Value="目录" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Border>
+
+                            <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="完整路径" Style="{StaticResource LabelText}" />
+                                    <TextBox Text="{Binding SelectedFile.FullPath, Mode=OneWay}" Style="{StaticResource SelectableText}" Margin="0,0,0,10" />
+                                    <Border Height="1" Background="{StaticResource GridLineBrush}" Margin="0,0,0,10" />
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="容量大小" Style="{StaticResource LabelText}" />
+                                            <TextBlock Text="{Binding SelectedFile.Size, Converter={StaticResource FileSizeConverter}, FallbackValue=-}"
+                                                       FontFamily="{StaticResource MonoFont}" FontWeight="SemiBold" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="扩展名" Style="{StaticResource LabelText}" />
+                                            <TextBlock Text="{Binding SelectedFile.Extension, FallbackValue=-, TargetNullValue=-}"
+                                                       FontFamily="{StaticResource MonoFont}" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="修改时间" Style="{StaticResource LabelText}" />
+                                    <TextBlock Text="{Binding SelectedFile.ModifiedTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}, FallbackValue=-}"
+                                               FontFamily="{StaticResource MonoFont}" FontSize="12.5" Margin="0,0,0,8" />
+                                    <TextBlock Text="创建时间" Style="{StaticResource LabelText}" />
+                                    <TextBlock Text="{Binding SelectedFile.CreatedTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}, FallbackValue=-}"
+                                               FontFamily="{StaticResource MonoFont}" FontSize="12.5" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 可逆隔离操作 -->
+                            <Button Content="移入隔离区…" Command="{Binding QuarantineSelectedFileCommand}" HorizontalAlignment="Stretch"
+                                    Height="34" AutomationProperties.AutomationId="QuarantineSelectedButton" AutomationProperties.Name="移入隔离区">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource CautionButton}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SelectedFile.IsDirectory}" Value="True">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsViewLoading}" Value="True">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <Border Style="{StaticResource WarningCallout}" Margin="0,10,0,0">
+                                <TextBlock FontSize="11.5" TextWrapping="Wrap">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="执行前会再次确认。文件移入同卷隔离区：文件仍在原盘，隔离释放 0 字节；可在“隔离区”还原。快捷键 Delete。" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedFile.IsDirectory}" Value="True">
+                                                    <Setter Property="Text" Value="本轮只支持普通文件，不支持目录。" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </DockPanel>
         </Grid>
 
-        <Border Grid.Row="2" Background="#1F2937" Padding="14,6">
-            <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock Foreground="#E5E7EB" Text="{Binding StatusMessage}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="16,0">
-                    <TextBlock Text="文件: " Foreground="#9CA3AF"/><TextBlock Text="{Binding ScannedFileCount, StringFormat={}{0:N0}}" Foreground="#10B981" Margin="0,0,12,0"/>
-                    <TextBlock Text="目录: " Foreground="#9CA3AF"/><TextBlock Text="{Binding ScannedDirCount, StringFormat={}{0:N0}}" Foreground="#60A5FA" Margin="0,0,12,0"/>
-                    <TextBlock Text="容量: " Foreground="#9CA3AF"/><TextBlock Text="{Binding ScannedTotalBytes, Converter={StaticResource FileSizeConverter}}" Foreground="#F59E0B"/>
-                </StackPanel>
-                <ProgressBar Grid.Column="2" Width="120" Height="14" IsIndeterminate="{Binding IsScanning}" Visibility="{Binding IsScanning, Converter={StaticResource BoolToVisConverter}}" />
-            </Grid>
+        <!-- ===== 底栏：极简瑞士注脚 ===== -->
+        <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="0,1,0,0" Padding="18,6">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                           Foreground="{StaticResource TextMutedBrush}" Text="SAFE-BY-DEFAULT · VERIFIED HANDLE MOVE" />
+                <TextBlock Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                           Text="Enter：搜索 · Delete：移入隔离区（需确认） · 隔离不释放磁盘空间，文件仍在原盘" />
+            </DockPanel>
         </Border>
     </Grid>
 </Window>

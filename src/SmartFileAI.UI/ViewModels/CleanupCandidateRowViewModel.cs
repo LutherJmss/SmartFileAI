@@ -33,10 +33,22 @@ public sealed class CleanupCandidateRowViewModel : ObservableObject
     public DateTime ModifiedTime => Candidate.Item.ModifiedTime;
     public string Reason => Candidate.Reason;
     public IReadOnlyList<string> Evidence => Candidate.Evidence;
+    // R5 presentation: compact evidence / reversibility text for the list row (details keep the full text).
+    public int EvidenceCount => Candidate.Evidence.Count;
+    public string EvidenceSummary => Candidate.Evidence.Count switch
+    {
+        0 => "无",
+        1 => Candidate.Evidence[0],
+        _ => $"{Candidate.Evidence[0]}（共 {Candidate.Evidence.Count} 条）"
+    };
+    public string ReversibilityShort => Candidate.Reversible ? "可能可恢复" : "未确认";
+    public string SelectionHint => IsEligibleForSelection
+        ? "可勾选：用于估算统计，或经“预览并隔离所选文件…”确认后移入同卷隔离区（不执行永久删除）。"
+        : "不可勾选：只有“安全建议 + 建议”的候选可以勾选。";
     public string ElevationExplanation => Candidate.RequiresElevation
         ? "可能需要管理员权限或 Windows 官方清理机制；权限提升不能绕过保护规则。" : "分析不需要主动提升权限。";
     public string ReversibilityExplanation => Candidate.Reversible
-        ? "候选标记可能支持恢复；本窗口不执行操作。" : "恢复能力尚未确认；本窗口不执行删除。";
+        ? "候选标记可能支持恢复；分析阶段只读，需经预览确认才会移入同卷隔离区，且本窗口不执行永久删除。" : "恢复能力尚未确认；本窗口不执行永久删除。";
     public string Category => Candidate.Category switch
     {
         JunkCategory.TemporaryFile => "临时文件", JunkCategory.OfficeTemporaryFile => "Office 临时文件",

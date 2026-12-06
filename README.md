@@ -2,13 +2,20 @@
 
 SmartFile AI is a Windows desktop file-management prototype built with **.NET 8, WPF, MVVM, SQLite, and Entity Framework Core**. It focuses on local file indexing, scoped search, asynchronous scanning, and safety-first deletion workflows.
 
-> Current source snapshot (2026-10-24): **Phase 7B-2B-1**. Release gate: **BLOCKED**.
-> The review environment has no .NET SDK or Windows/WPF runtime; current Debug/Release builds, tests, and Windows UI are not verified.
-> The RC2.2.3 figures below and `docs/VALIDATION.md` are historical records, not acceptance evidence for this snapshot.
+> **Historical snapshot (2026-10-24, archived record)**: **Phase 7B-2B-1**. Release gate at that snapshot: **BLOCKED**.
+> The 2026-10-24 review environment had no .NET SDK or Windows/WPF runtime; Debug/Release builds, tests, and Windows UI were not verified for that snapshot.
+> The RC2.2.3 figures below and `docs/VALIDATION.md` are historical records. Overall release status follows existing published release decisions only; no new release is declared by this branch.
 
-## Frontend Fix2 显示缩放验收范围（2026-12-06）
+## Frontend Fix2 集成与 Windows 验证记录（2026-12-06）
 
-本轮在 Windows 显示缩放 100%（96 DPI）下进行了界面检查。200% 缩放下的长路径显示、底部按钮布局和确认框排版均未实测。项目按此范围继续推进，200% 缩放验证不作为进入下一阶段的条件。
+- **验证环境**：Windows、.NET 8 SDK（`8.0.425`）、WPF、显示缩放 **100%（96 DPI）**；使用独立临时测试库（`SMARTFILEAI_DB_PATH`）与合成长中文路径夹具，未扫描真实目录或操作个人文件。
+- **Debug 构建与测试**：`dotnet restore` / `dotnet build -c Debug` 退出码 `0`（0 错误、11 条既有警告，`SmartFileAI.UI` 0 错误 0 警告）；全量测试 **310 / 310 通过**（发现 310、执行 310、通过 310、失败 0、跳过 0）。
+- **Release 构建与测试**：`dotnet build -c Release` 退出码 `0`（0 错误、11 条既有警告，`SmartFileAI.UI` 0 错误 0 警告）；全量测试 **310 / 310 通过**（发现 310、执行 310、通过 310、失败 0、跳过 0）。
+- **100%（96 DPI）界面检查范围**：实机启动本次构建的 Release 应用，使用长中文目录/文件名合成夹具检查了主窗口、清理建议窗口、批量隔离预览确认框、隔离区窗口与永久删除确认框的长路径展示、底部按钮与确认/取消流程（批量隔离预览点“取消”与永久删除确认框点“取消”均保持夹具原样且 SHA-256 一致，隔离后还原哈希一致）。
+
+### 显示缩放验收范围（2026-12-06）
+
+本轮在 Windows 显示缩放 100%（96 DPI）下进行了界面检查。200% 缩放下的长路径显示、底部按钮布局和确认框排版均未实测。**200% 缩放未实测，不阻塞本阶段**；项目按此范围继续推进，200% 缩放验证不作为进入下一阶段的条件。
 
 ## Features
 

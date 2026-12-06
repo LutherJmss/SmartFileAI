@@ -1,93 +1,379 @@
 <Window x:Class="SmartFileAI.UI.Views.CleanupCandidatesWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="安全清理 · 只读候选分析" Width="1250" Height="760" MinWidth="950" MinHeight="600"
-        WindowStartupLocation="CenterOwner" Closing="Window_Closing">
-    <Grid Margin="14">
+        Title="安全清理 · 分析只读与候选隔离" Width="1250" Height="760" MinWidth="950" MinHeight="600"
+        WindowStartupLocation="CenterOwner" Closing="Window_Closing"
+        Style="{StaticResource AppWindowStyle}">
+    <Window.Resources>
+        <Style x:Key="RiskBadge" TargetType="Border" BasedOn="{StaticResource Badge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding RiskLevel}" Value="安全建议">
+                    <Setter Property="Background" Value="{StaticResource SuccessBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource SuccessBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RiskLevel}" Value="需要复核">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RiskLevel}" Value="受保护">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="SelectedRiskBadge" TargetType="Border" BasedOn="{StaticResource Badge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding SelectedCandidate.RiskLevel}" Value="安全建议">
+                    <Setter Property="Background" Value="{StaticResource SuccessBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource SuccessBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedCandidate.RiskLevel}" Value="需要复核">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedCandidate.RiskLevel}" Value="受保护">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="RecommendationBadge" TargetType="Border" BasedOn="{StaticResource Badge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Recommendation}" Value="建议">
+                    <Setter Property="Background" Value="{StaticResource InfoBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource InfoBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource InfoBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Recommendation}" Value="人工复核">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <StackPanel Margin="0,0,0,12">
-            <TextBlock Text="安全清理候选分析" FontSize="22" FontWeight="Bold"/>
-            <TextBlock Text="本功能仅生成清理建议，不会自动删除文件。" Foreground="#92400E" Margin="0,6"/>
-            <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
-                    <Button Content="开始分析" Command="{Binding StartAnalysisCommand}" Padding="14,6" Margin="0,0,8,0"/>
-                    <Button Content="取消分析" Command="{Binding CancelAnalysisCommand}" Padding="14,6"/>
+
+        <!-- ===== 顶部暗色指挥台（方案 B 冲击 + 清晰只读边界） ===== -->
+        <Border Grid.Row="0" Background="{StaticResource DeckBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
+                BorderThickness="0,0,0,1" Padding="18,14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,8">
+                    <TextBlock Text="安全清理候选分析" Style="{StaticResource DeckTitleText}" Margin="0,0,12,0" />
+                    <Border Style="{StaticResource DeckBadge}" Background="{StaticResource DeckWarningBgBrush}"
+                            BorderBrush="{StaticResource DeckWarningBorderBrush}" TextElement.Foreground="{StaticResource DeckWarningTextBrush}">
+                        <TextBlock Text="分析只读 · 隔离前须预览确认" />
+                    </Border>
                 </StackPanel>
-                <StackPanel>
-                    <TextBlock Text="分析范围" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding ScopePath}" TextWrapping="Wrap"/>
+
+                <StackPanel Grid.Row="0" Grid.RowSpan="3" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                    <Button Content="开始分析" Command="{Binding StartAnalysisCommand}" Style="{StaticResource DeckPrimaryButton}"
+                            MinWidth="104" Height="34" Margin="0,0,8,0" AutomationProperties.AutomationId="StartAnalysisButton" />
+                    <Button Content="取消分析" Command="{Binding CancelAnalysisCommand}" Style="{StaticResource DeckGhostButton}"
+                            MinWidth="92" Height="34" Margin="0,0,8,0" AutomationProperties.AutomationId="CancelAnalysisButton" />
+                    <Button Content="预览并隔离所选文件…" Command="{Binding QuarantineSelectedCommand}" Style="{StaticResource DeckCautionButton}"
+                            MinWidth="154" Height="34" AutomationProperties.AutomationId="BatchQuarantineButton"
+                            ToolTip="打开确认清单预览已勾选的“安全建议”普通文件；确认后移入同卷隔离区（文件仍在原盘，隔离释放 0 字节，可在隔离区还原），不执行永久删除。" />
                 </StackPanel>
-            </DockPanel>
-        </StackPanel>
-        <WrapPanel Grid.Row="1" Margin="0,0,0,12">
-            <TextBlock Text="{Binding AnalyzedCount, StringFormat='已分析数量：{0:N0}'}" Margin="0,0,16,0"/>
-            <TextBlock Text="{Binding CandidateCount, StringFormat='候选项目数量：{0:N0}'}" Margin="0,0,16,0"/>
-            <TextBlock Text="{Binding SafeCount, StringFormat='安全建议数量：{0:N0}'}" Margin="0,0,16,0"/>
-            <TextBlock Text="{Binding ReviewCount, StringFormat='需要复核数量：{0:N0}'}" Margin="0,0,16,0"/>
-            <TextBlock Text="{Binding ProtectedCount, StringFormat='受保护数量：{0:N0}'}" Margin="0,0,16,0"/>
-            <TextBlock Text="{Binding SelectedCount, StringFormat='已选数量：{0:N0}'}" Margin="0,0,16,0" FontWeight="Bold"/>
-            <TextBlock Text="{Binding SelectedEstimatedBytes, StringFormat='已选估算大小：{0:N0} 字节'}" FontWeight="Bold"/>
-        </WrapPanel>
+
+                <Border Grid.Row="1" Style="{StaticResource DeckWarningCallout}" Margin="0,0,16,10">
+                    <TextBlock Text="分析过程为只读，不会修改或删除文件。勾选“安全建议”文件后，可点击“预览并隔离所选文件…”核对完整路径清单；确认后移入同卷隔离区（文件仍在原盘，隔离释放 0 字节），本窗口不执行永久删除。"
+                               TextWrapping="Wrap" FontSize="12" />
+                </Border>
+
+                <StackPanel Grid.Row="2" Margin="0,0,16,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                        <TextBlock Text="分析范围" Style="{StaticResource DeckLabelText}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                        <Border Visibility="{Binding IndexFreshnessText, Converter={StaticResource NullToVisConverter}}">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource DeckBadge}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsIndexStale}" Value="True">
+                                            <Setter Property="Background" Value="{StaticResource DeckWarningBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckWarningBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckWarningTextBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsIndexStale}" Value="False">
+                                            <Setter Property="Background" Value="{StaticResource DeckSuccessBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckSuccessBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckSuccessTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="{Binding IndexFreshnessText}" AutomationProperties.AutomationId="CleanupIndexFreshnessBadge" />
+                        </Border>
+                    </StackPanel>
+                    <TextBox Text="{Binding ScopePath, Mode=OneWay}" Style="{StaticResource DeckSelectableText}"
+                             FontWeight="SemiBold" AutomationProperties.AutomationId="CleanupScopePath" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ===== 瑞士统计横条（紧凑平铺，无冗余边距） ===== -->
+        <Border Grid.Row="1" Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="0,0,0,1" Padding="18,10,18,2">
+            <WrapPanel>
+                <Border Style="{StaticResource MetricChip}">
+                    <StackPanel>
+                        <TextBlock Text="已分析索引" Style="{StaticResource LabelText}" Margin="0,0,0,2" />
+                        <TextBlock Text="{Binding AnalyzedCount, StringFormat='{}{0:N0}'}" Style="{StaticResource MetricValueText}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource MetricChip}">
+                    <StackPanel>
+                        <TextBlock Text="候选总数" Style="{StaticResource LabelText}" Margin="0,0,0,2" />
+                        <TextBlock Text="{Binding CandidateCount, StringFormat='{}{0:N0}'}" Style="{StaticResource MetricValueText}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource MetricChip}" BorderBrush="{StaticResource SuccessBorderBrush}" Background="{StaticResource SuccessBgBrush}">
+                    <StackPanel>
+                        <TextBlock Text="安全建议" Style="{StaticResource LabelText}" Foreground="{StaticResource SuccessBrush}" Margin="0,0,0,2" />
+                        <TextBlock Text="{Binding SafeCount, StringFormat='{}{0:N0}'}" Style="{StaticResource MetricValueText}" Foreground="{StaticResource SuccessBrush}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource MetricChip}" BorderBrush="{StaticResource WarningBorderBrush}" Background="{StaticResource WarningBgBrush}">
+                    <StackPanel>
+                        <TextBlock Text="需要复核" Style="{StaticResource LabelText}" Foreground="{StaticResource WarningBrush}" Margin="0,0,0,2" />
+                        <TextBlock Text="{Binding ReviewCount, StringFormat='{}{0:N0}'}" Style="{StaticResource MetricValueText}" Foreground="{StaticResource WarningBrush}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource MetricChip}" BorderBrush="{StaticResource DangerBorderBrush}" Background="{StaticResource DangerBgBrush}">
+                    <StackPanel>
+                        <TextBlock Text="受保护" Style="{StaticResource LabelText}" Foreground="{StaticResource DangerBrush}" Margin="0,0,0,2" />
+                        <TextBlock Text="{Binding ProtectedCount, StringFormat='{}{0:N0}'}" Style="{StaticResource MetricValueText}" Foreground="{StaticResource DangerBrush}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource MetricChip}" BorderBrush="{StaticResource InfoBorderBrush}" Background="{StaticResource InfoBgBrush}" MinWidth="185">
+                    <StackPanel>
+                        <TextBlock Text="已选（仅估算，不删除）" Style="{StaticResource LabelText}" Foreground="{StaticResource InfoBrush}" Margin="0,0,0,2" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding SelectedCount, StringFormat='{}{0:N0} 项 · '}" Style="{StaticResource MetricValueText}" Foreground="{StaticResource InfoBrush}" />
+                            <TextBlock Text="{Binding SelectedEstimatedBytes, Converter={StaticResource FileSizeConverter}}"
+                                       Style="{StaticResource MetricValueText}" Foreground="{StaticResource InfoBrush}"
+                                       ToolTip="{Binding SelectedEstimatedBytes, StringFormat='估算字节数：{0:N0} 字节（不等于实际释放空间）'}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </WrapPanel>
+        </Border>
+
+        <!-- ===== 瑞士两栏工作区：左侧候选列表 | 右侧审计报告详情 ===== -->
         <Grid Grid.Row="2">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="5"/><ColumnDefinition Width="320"/></Grid.ColumnDefinitions>
-            <DataGrid ItemsSource="{Binding Candidates}" SelectedItem="{Binding SelectedCandidate, Mode=TwoWay}"
-                      AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
-                      EnableRowVirtualization="True" EnableColumnVirtualization="True" SelectionMode="Single"
-                      VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True">
-                <DataGrid.Columns>
-                    <DataGridTemplateColumn Header="选择" Width="48">
-                        <DataGridTemplateColumn.CellTemplate>
-                            <DataTemplate>
-                                <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                          IsEnabled="{Binding IsEligibleForSelection}" HorizontalAlignment="Center"
-                                          ToolTip="只有安全且建议的候选可以选择；选择不会执行删除。"/>
-                            </DataTemplate>
-                        </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="文件名称" Binding="{Binding FileName}" Width="150"/>
-                    <DataGridTextColumn Header="文件类型" Binding="{Binding Extension}" Width="75"/>
-                    <DataGridTextColumn Header="风险等级" Binding="{Binding RiskLevel}" Width="85"/>
-                    <DataGridTextColumn Header="清理建议" Binding="{Binding Recommendation}" Width="110"/>
-                    <DataGridTextColumn Header="文件大小" Binding="{Binding Size, Converter={StaticResource FileSizeConverter}}" Width="90"/>
-                    <DataGridTextColumn Header="修改时间" Binding="{Binding ModifiedTime, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="145"/>
-                    <DataGridTextColumn Header="完整路径" Binding="{Binding FullPath}" Width="260"/>
-                </DataGrid.Columns>
-            </DataGrid>
-            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="#E5E7EB"/>
-            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Margin="12,0,0,0">
-                <StackPanel>
-                    <TextBlock Text="候选详情" FontSize="16" FontWeight="Bold" Margin="0,0,0,12"/>
-                    <TextBlock Text="完整路径" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedCandidate.FullPath}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                    <TextBlock Text="垃圾分类" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedCandidate.Category}" Margin="0,0,0,10"/>
-                    <TextBlock Text="安全等级" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedCandidate.RiskLevel}" Margin="0,0,0,10"/>
-                    <TextBlock Text="清理建议" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedCandidate.Recommendation}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                    <TextBlock Text="分析原因" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedCandidate.Reason}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                    <TextBlock Text="判断证据" FontWeight="SemiBold"/>
-                    <ItemsControl ItemsSource="{Binding SelectedCandidate.Evidence}" Margin="0,0,0,10">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,3"/></DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <TextBlock Text="管理员权限说明" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedCandidate.ElevationExplanation}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                    <TextBlock Text="恢复能力说明" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedCandidate.ReversibilityExplanation}" TextWrapping="Wrap"/>
-                </StackPanel>
-            </ScrollViewer>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="460" />
+                <ColumnDefinition Width="1" />
+                <ColumnDefinition Width="376" MinWidth="290" />
+            </Grid.ColumnDefinitions>
+
+            <DockPanel Grid.Column="0" Background="{StaticResource SurfaceBrush}">
+                <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}" Background="{StaticResource SurfaceBrush}">
+                    <DockPanel>
+                        <Border DockPanel.Dock="Right" Style="{StaticResource Badge}"
+                                Background="{StaticResource WarningBgBrush}" BorderBrush="{StaticResource WarningBorderBrush}"
+                                TextElement.Foreground="{StaticResource WarningBrush}"
+                                Visibility="{Binding IsPartial, Converter={StaticResource BoolToVisConverter}}">
+                            <TextBlock Text="部分结果" />
+                        </Border>
+                        <TextBlock Text="候选列表（优先展示风险等级、清理建议与推荐理由）" Style="{StaticResource StepText}" />
+                    </DockPanel>
+                </Border>
+                <Grid>
+                    <DataGrid ItemsSource="{Binding Candidates}" SelectedItem="{Binding SelectedCandidate, Mode=TwoWay}"
+                              AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                              EnableRowVirtualization="True" EnableColumnVirtualization="True" SelectionMode="Single"
+                              VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
+                              RowHeight="36" AutomationProperties.Name="清理候选列表">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="勾选" Width="50">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  IsEnabled="{Binding IsEligibleForSelection}" HorizontalAlignment="Center"
+                                                  ToolTip="{Binding SelectionHint}"
+                                                  AutomationProperties.Name="选择候选（仅统计估算，不删除）" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="风险等级" Width="92" SortMemberPath="RiskLevel">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource RiskBadge}">
+                                            <TextBlock Text="{Binding RiskLevel}" />
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="清理建议" Width="108" SortMemberPath="Recommendation">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource RecommendationBadge}">
+                                            <TextBlock Text="{Binding Recommendation}" />
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="推荐理由" Binding="{Binding Reason}" Width="2*" MinWidth="160"
+                                                ElementStyle="{StaticResource CellTextWithTip}" />
+                            <DataGridTextColumn Header="文件名称" Binding="{Binding FileName}" Width="140"
+                                                ElementStyle="{StaticResource CellTextWithTip}" />
+                            <DataGridTextColumn Header="可否恢复" Binding="{Binding ReversibilityShort}" Width="84"
+                                                ElementStyle="{StaticResource CellTextMuted}" />
+                            <DataGridTextColumn Header="文件大小" Binding="{Binding Size, Converter={StaticResource FileSizeConverter}}" Width="90"
+                                                SortMemberPath="Size" ElementStyle="{StaticResource CellMonoText}" />
+                            <DataGridTextColumn Header="完整路径" Binding="{Binding FullPath}" Width="2*" MinWidth="150"
+                                                ElementStyle="{StaticResource CellTextWithTip}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <TextBlock Margin="24,52,24,24" AutomationProperties.AutomationId="CleanupEmptyState">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyStateText}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Setter Property="VerticalAlignment" Value="Top" />
+                                <Setter Property="Text" Value="点击右上角“开始分析”以只读读取当前范围的索引并生成清理建议。" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasCompletedRun}" Value="True">
+                                        <Setter Property="Text" Value="本次分析未发现可展示的清理候选。如目录尚未扫描，请先在主窗口执行扫描。" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                        <Setter Property="Text" Value="正在分析索引；不会删除文件…" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Candidates.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{StaticResource BorderBrush}" ResizeBehavior="PreviousAndNext" />
+
+            <!-- 右侧：审计报告风格详情首屏（风险 / 建议 / 推荐理由 / 判断证据 / 可否恢复） -->
+            <DockPanel Grid.Column="2" Background="{StaticResource SurfaceAltBrush}">
+                <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}">
+                    <TextBlock Text="候选审计详情（理由 · 风险 · 证据）" Style="{StaticResource StepText}" />
+                </Border>
+                <Grid>
+                    <TextBlock Text="在左侧列表选中一条候选，查看推荐理由、风险等级、判断证据与恢复说明。"
+                               Style="{StaticResource EmptyStateText}" VerticalAlignment="Top" Margin="18,36,18,18"
+                               Visibility="{Binding SelectedCandidate, Converter={StaticResource NullToVisConverter}, ConverterParameter=Invert}" />
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                                  Visibility="{Binding SelectedCandidate, Converter={StaticResource NullToVisConverter}}">
+                        <StackPanel Margin="16,14,16,16">
+                            <WrapPanel Margin="0,0,0,12">
+                                <Border Style="{StaticResource SelectedRiskBadge}" Margin="0,0,6,4">
+                                    <TextBlock Text="{Binding SelectedCandidate.RiskLevel}" />
+                                </Border>
+                                <Border Style="{StaticResource Badge}" Background="{StaticResource InfoBgBrush}"
+                                        BorderBrush="{StaticResource InfoBorderBrush}" TextElement.Foreground="{StaticResource InfoBrush}"
+                                        Margin="0,0,6,4">
+                                    <TextBlock Text="{Binding SelectedCandidate.Recommendation}" />
+                                </Border>
+                                <Border Style="{StaticResource Badge}" Margin="0,0,0,4">
+                                    <TextBlock Text="{Binding SelectedCandidate.Category}" />
+                                </Border>
+                            </WrapPanel>
+
+                            <TextBlock Text="推荐理由" Style="{StaticResource LabelText}" />
+                            <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource AccentBrush}"
+                                    Background="{StaticResource SurfaceBrush}" CornerRadius="0,4,4,0" Padding="12,10" Margin="0,0,0,14">
+                                <TextBlock Text="{Binding SelectedCandidate.Reason}" Style="{StaticResource BodyText}" FontWeight="SemiBold" />
+                            </Border>
+
+                            <TextBlock Text="判断证据" Style="{StaticResource LabelText}" />
+                            <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="4" Padding="12,8" Margin="0,0,0,14">
+                                <ItemsControl ItemsSource="{Binding SelectedCandidate.Evidence}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="0,3">
+                                                <TextBlock DockPanel.Dock="Left" Text="▸ " Foreground="{StaticResource CyanStrongBrush}" FontWeight="Bold" />
+                                                <TextBlock Text="{Binding}" Style="{StaticResource BodyText}" FontSize="12.5" />
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+
+                            <TextBlock Text="可否恢复" Style="{StaticResource LabelText}" />
+                            <TextBlock Text="{Binding SelectedCandidate.ReversibilityExplanation}" Style="{StaticResource BodyText}" Margin="0,0,0,14" />
+
+                            <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="管理员权限说明" Style="{StaticResource LabelText}" />
+                                    <TextBlock Text="{Binding SelectedCandidate.ElevationExplanation}" Style="{StaticResource CaptionText}" Margin="0,0,0,12" />
+
+                                    <TextBlock Text="文件名称" Style="{StaticResource LabelText}" />
+                                    <TextBlock Text="{Binding SelectedCandidate.FileName}" Style="{StaticResource BodyText}" FontWeight="SemiBold" Margin="0,0,0,8" />
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                        <TextBlock Text="{Binding SelectedCandidate.Size, Converter={StaticResource FileSizeConverter}}"
+                                                   FontFamily="{StaticResource MonoFont}" FontWeight="SemiBold" Margin="0,0,14,0" />
+                                        <TextBlock Text="{Binding SelectedCandidate.ModifiedTime, StringFormat='{}{0:yyyy-MM-dd HH:mm}'}"
+                                                   FontFamily="{StaticResource MonoFont}" FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+
+                                    <TextBlock Text="完整路径" Style="{StaticResource LabelText}" />
+                                    <TextBox Text="{Binding SelectedCandidate.FullPath, Mode=OneWay}" Style="{StaticResource SelectableText}" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </DockPanel>
         </Grid>
-        <StackPanel Grid.Row="3" Margin="0,12,0,0">
-            <ProgressBar IsIndeterminate="{Binding IsRunning}" Height="6"
-                         Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisConverter}}" Margin="0,0,0,6"/>
-            <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-            <TextBlock Text="估算大小不等于实际释放的磁盘空间。结果基于当前索引与检查时的状态。" TextWrapping="Wrap" Foreground="#6B7280"/>
-        </StackPanel>
+
+        <!-- ===== 底栏 ===== -->
+        <Border Grid.Row="3" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="0,1,0,0" Padding="18,10">
+            <StackPanel>
+                <ProgressBar IsIndeterminate="{Binding IsRunning}" Margin="0,0,0,8"
+                             Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisConverter}}"
+                             AutomationProperties.Name="分析进度" />
+                <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" FontWeight="SemiBold"
+                           AutomationProperties.AutomationId="CleanupStatusMessage">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsPartial}" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Text="估算大小不等于实际释放的磁盘空间。结果基于当前索引与检查时的状态。"
+                           Style="{StaticResource CaptionText}" Margin="0,4,0,0" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

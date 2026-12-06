@@ -1,13 +1,14 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Security;
-using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SmartFileAI.UI.ViewModels;
 
 public partial class DirectoryNodeViewModel : ObservableObject
 {
+    /// <summary>UI dispatcher hook; wired to WPF Dispatcher in App.xaml.cs, immediate in unit tests.</summary>
+    internal static Func<Action, Task> DispatchToUi { get; set; } = action => { action(); return Task.CompletedTask; };
     [ObservableProperty] private string _name = string.Empty;
     [ObservableProperty] private string _fullPath = string.Empty;
     [ObservableProperty] private bool _isDrive;
@@ -87,7 +88,7 @@ public partial class DirectoryNodeViewModel : ObservableObject
                     .ToList();
             });
 
-            await Application.Current.Dispatcher.InvokeAsync(() =>
+            await DispatchToUi(() =>
             {
                 Children.Clear();
                 foreach (var child in children) Children.Add(child);
@@ -107,7 +108,7 @@ public partial class DirectoryNodeViewModel : ObservableObject
 
     private async Task ReplaceChildrenAsync(IEnumerable<DirectoryNodeViewModel> children, string? emptyPlaceholder = null)
     {
-        await Application.Current.Dispatcher.InvokeAsync(() =>
+        await DispatchToUi(() =>
         {
             Children.Clear();
             foreach (var child in children) Children.Add(child);

@@ -1,3 +1,4 @@
+using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
 
@@ -25,4 +26,11 @@ public interface IFileRepository
     Task LogOperationAsync(OperationLog log);
     Task<int> RecordScanStartAsync(string drive);
     Task CompleteScanAsync(int scanId, long fileCount, long totalSize);
+
+    /// <summary>
+    /// Returns the most recent completed scan covering <paramref name="scopePath"/> (exact or ancestor), or null if none.
+    /// Default implementation preserves backward compatibility with existing test doubles.
+    /// </summary>
+    Task<ScanSnapshotInfo?> GetLatestCompletedScanAsync(string scopePath, CancellationToken cancellationToken = default)
+        => Task.FromResult<ScanSnapshotInfo?>(null);
 }

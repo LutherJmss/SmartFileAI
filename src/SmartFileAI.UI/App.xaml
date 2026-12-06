@@ -4,8 +4,13 @@
              xmlns:converters="clr-namespace:SmartFileAI.UI.Converters">
     <Application.Resources>
         <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
             <converters:FileSizeConverter x:Key="FileSizeConverter" />
             <BooleanToVisibilityConverter x:Key="BoolToVisConverter" />
+            <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisConverter" />
+            <converters:NullToVisibilityConverter x:Key="NullToVisConverter" />
         </ResourceDictionary>
     </Application.Resources>
 </Application>

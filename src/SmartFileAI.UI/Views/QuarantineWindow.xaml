@@ -2,37 +2,351 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="隔离区 · 可还原" Height="640" Width="1180" MinHeight="480" MinWidth="900"
-        WindowStartupLocation="CenterOwner">
-    <Grid Margin="14">
+        WindowStartupLocation="CenterOwner"
+        Style="{StaticResource AppWindowStyle}">
+    <Window.Resources>
+        <Style x:Key="QuarantineStatusBadge" TargetType="Border" BasedOn="{StaticResource Badge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="Quarantined">
+                    <Setter Property="Background" Value="{StaticResource InfoBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource InfoBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource InfoBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Restored">
+                    <Setter Property="Background" Value="{StaticResource SuccessBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource SuccessBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Conflict">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="PendingQuarantine">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="PendingRestore">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="PendingPurge">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="NeedsReview">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Failed">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="SelectedQuarantineStatusBadge" TargetType="Border" BasedOn="{StaticResource Badge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="Quarantined">
+                    <Setter Property="Background" Value="{StaticResource InfoBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource InfoBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource InfoBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="Restored">
+                    <Setter Property="Background" Value="{StaticResource SuccessBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource SuccessBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="Conflict">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="PendingQuarantine">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="PendingRestore">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="PendingPurge">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="NeedsReview">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SelectedItem.Status}" Value="Failed">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <StackPanel Margin="0,0,0,10">
-            <TextBlock Text="隔离区" FontSize="22" FontWeight="Bold" />
-            <TextBlock Text="文件仍在本卷；隔离本身释放 0 字节。还原时不会覆盖原路径已有文件。" Foreground="#92400E" Margin="0,6" />
-        </StackPanel>
-        <DataGrid Grid.Row="1" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
-                  AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" RowHeight="28"
-                  GridLinesVisibility="Horizontal" HeadersVisibility="Column" BorderThickness="1">
-            <DataGrid.Columns>
-                <DataGridTextColumn Header="文件名称" Binding="{Binding FileName}" Width="180" />
-                <DataGridTextColumn Header="原路径" Binding="{Binding SourcePath}" Width="2*" />
-                <DataGridTextColumn Header="隔离位置" Binding="{Binding QuarantinePath}" Width="2*" />
-                <DataGridTextColumn Header="大小" Binding="{Binding SizeText}" Width="90" />
-                <DataGridTextColumn Header="隔离时间" Binding="{Binding CreatedText}" Width="150" />
-                <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" Width="90" />
-                <DataGridTextColumn Header="说明" Binding="{Binding Message}" Width="2*" />
-            </DataGrid.Columns>
-        </DataGrid>
-        <DockPanel Grid.Row="2" Margin="0,10,0,0">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button Content="刷新" Command="{Binding LoadCommand}" Padding="14,6" Margin="0,0,8,0" />
-                <Button Content="还原选中" Command="{Binding RestoreSelectedCommand}" Padding="14,6" Margin="0,0,8,0" />
-                <Button Content="关闭" Click="Close_Click" Padding="14,6" />
+
+        <!-- ===== 顶部暗色状态机指挥台 ===== -->
+        <Border Grid.Row="0" Background="{StaticResource DeckBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
+                BorderThickness="0,0,0,1" Padding="18,14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,10">
+                    <TextBlock Text="隔离区" Style="{StaticResource DeckTitleText}" Margin="0,0,12,0" />
+                    <Border Style="{StaticResource DeckBadge}" Background="{StaticResource DeckWarningBgBrush}"
+                            BorderBrush="{StaticResource DeckWarningBorderBrush}" TextElement.Foreground="{StaticResource DeckWarningTextBrush}">
+                        <TextBlock Text="文件仍在原盘 · 隔离释放 0 字节" />
+                    </Border>
+                </StackPanel>
+
+                <!-- 遥测计数 -->
+                <Border Grid.Column="1" Background="{StaticResource DeckSurfaceBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
+                        BorderThickness="1" CornerRadius="4" Padding="14,6" Margin="0,0,0,10">
+                    <StackPanel Orientation="Horizontal">
+                        <StackPanel Margin="0,0,18,0">
+                            <TextBlock Text="ITEMS" Style="{StaticResource DeckLabelText}" />
+                            <TextBlock Text="{Binding Items.Count, StringFormat='{}{0:N0}'}" Style="{StaticResource DeckMetricValueText}" />
+                        </StackPanel>
+                        <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,18,2" />
+                        <StackPanel Margin="0,0,18,0">
+                            <TextBlock Text="RESTORABLE" Style="{StaticResource DeckLabelText}" />
+                            <TextBlock Text="{Binding RestorableCount, StringFormat='{}{0:N0}'}" Style="{StaticResource DeckMetricValueText}"
+                                       Foreground="{StaticResource CyanBrush}" />
+                        </StackPanel>
+                        <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,18,2" />
+                        <StackPanel>
+                            <TextBlock Text="ATTENTION" Style="{StaticResource DeckLabelText}" />
+                            <TextBlock Text="{Binding NeedsAttentionCount, StringFormat='{}{0:N0}'}" Style="{StaticResource DeckMetricValueText}"
+                                       Foreground="{StaticResource DeckWarningTextBrush}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource DeckWarningCallout}">
+                    <TextBlock Text="文件仍在原盘，隔离释放 0 字节。还原时不会覆盖原路径已有文件；如遇同名冲突，两份文件均会保留，移开冲突文件后可重试还原。"
+                               TextWrapping="Wrap" FontSize="12" />
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- ===== 瑞士两栏工作区：隔离列表 | 详情与操作控制台 ===== -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="460" />
+                <ColumnDefinition Width="1" />
+                <ColumnDefinition Width="376" MinWidth="290" />
+            </Grid.ColumnDefinitions>
+
+            <DockPanel Grid.Column="0" Background="{StaticResource SurfaceBrush}">
+                <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}" Background="{StaticResource SurfaceBrush}">
+                    <TextBlock Text="隔离条目（原路径 · 状态 · 下一步）" Style="{StaticResource StepText}" />
+                </Border>
+                <Grid>
+                    <DataGrid ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
+                              AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" RowHeight="36"
+                              AutomationProperties.Name="隔离区列表">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="文件名称" Binding="{Binding FileName}" Width="140"
+                                                ElementStyle="{StaticResource CellTextWithTip}" />
+                            <DataGridTextColumn Header="原路径" Binding="{Binding SourcePath}" Width="2*" MinWidth="160"
+                                                ElementStyle="{StaticResource CellTextWithTip}" />
+                            <DataGridTemplateColumn Header="状态与下一步" Width="178" SortMemberPath="StatusText">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Style="{StaticResource QuarantineStatusBadge}" Margin="0,0,7,0">
+                                                <TextBlock Text="{Binding StatusText}" />
+                                            </Border>
+                                            <TextBlock Text="{Binding ActionSummary}" Style="{StaticResource CellTextMuted}"
+                                                       FontSize="12" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="大小" Binding="{Binding SizeText}" Width="86"
+                                                ElementStyle="{StaticResource CellMonoText}" />
+                            <DataGridTextColumn Header="隔离时间" Binding="{Binding CreatedText}" Width="148"
+                                                ElementStyle="{StaticResource CellMonoText}" />
+                            <DataGridTextColumn Header="说明" Binding="{Binding Message}" Width="1.5*" MinWidth="120"
+                                                ElementStyle="{StaticResource CellTextWithTip}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <TextBlock Margin="24,52,24,24" AutomationProperties.AutomationId="QuarantineEmptyState">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyStateText}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Setter Property="VerticalAlignment" Value="Top" />
+                                <Setter Property="Text" Value="隔离区当前没有条目。在主窗口选择普通文件并点击“移入隔离区”后，会显示在这里。" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                        <Setter Property="Text" Value="正在核对并加载隔离区条目…" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Items.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{StaticResource BorderBrush}" ResizeBehavior="PreviousAndNext" />
+
+            <!-- 右侧：审计报告风格详情 + 还原 / 受控彻底释放 -->
+            <DockPanel Grid.Column="2" Background="{StaticResource SurfaceAltBrush}">
+                <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}">
+                    <TextBlock Text="条目详情与状态控制" Style="{StaticResource StepText}" />
+                </Border>
+                <Grid>
+                    <TextBlock Text="在左侧列表选中一个隔离条目，查看原路径、状态说明、冲突原因与下一步操作。"
+                               Style="{StaticResource EmptyStateText}" VerticalAlignment="Top" Margin="18,36,18,18"
+                               Visibility="{Binding SelectedItem, Converter={StaticResource NullToVisConverter}, ConverterParameter=Invert}" />
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                                  Visibility="{Binding SelectedItem, Converter={StaticResource NullToVisConverter}}">
+                        <StackPanel Margin="16,14,16,16">
+                            <TextBlock Text="{Binding SelectedItem.FileName}" Style="{StaticResource SectionText}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                <Border Style="{StaticResource SelectedQuarantineStatusBadge}" Margin="0,0,8,0">
+                                    <TextBlock Text="{Binding SelectedItem.StatusText}" />
+                                </Border>
+                                <TextBlock Text="{Binding SelectedItem.ActionSummary}" Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
+                            </StackPanel>
+
+                            <TextBlock Text="状态与冲突说明" Style="{StaticResource LabelText}" />
+                            <Border BorderThickness="3,0,0,0" CornerRadius="0,4,4,0" Padding="12,9" Margin="0,0,0,14">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
+                                        <Setter Property="BorderBrush" Value="{StaticResource BorderStrongBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SelectedItem.Status}" Value="Conflict">
+                                                <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                                                <Setter Property="BorderBrush" Value="{StaticResource WarningBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding SelectedItem.Status}" Value="NeedsReview">
+                                                <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                                                <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding SelectedItem.Status}" Value="Failed">
+                                                <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                                                <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="{Binding SelectedItem.MessageDisplay}" Style="{StaticResource BodyText}" />
+                            </Border>
+
+                            <TextBlock Text="下一步" Style="{StaticResource LabelText}" />
+                            <TextBlock Text="{Binding SelectedItem.NextStepText}" Style="{StaticResource BodyText}" Margin="0,0,0,14" />
+
+                            <Button Content="还原选中文件到原路径" Command="{Binding RestoreSelectedCommand}"
+                                    HorizontalAlignment="Stretch" Height="34" Margin="0,0,0,8"
+                                    AutomationProperties.AutomationId="DetailRestoreButton">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SelectedItem.CanRestore}" Value="False">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+
+                            <Button Content="永久删除隔离文件（不可逆）…" Command="{Binding PurgeSelectedCommand}"
+                                    HorizontalAlignment="Stretch" Height="34" Margin="0,0,0,16"
+                                    AutomationProperties.AutomationId="DetailPurgeButton"
+                                    ToolTip="仅“已隔离”条目允许执行；需再次核验对象句柄并显式勾选确认，不可逆。">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource ButtonBase}">
+                                        <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                        <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                                        <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SelectedItem.CanPurge}" Value="False">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+
+                            <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="4" Padding="12,10">
+                                <StackPanel>
+                                    <TextBlock Text="原路径（还原目标）" Style="{StaticResource LabelText}" />
+                                    <TextBox Text="{Binding SelectedItem.SourcePath, Mode=OneWay}" Style="{StaticResource SelectableText}"
+                                             FontWeight="SemiBold" Margin="0,0,0,10" />
+                                    <Border Height="1" Background="{StaticResource GridLineBrush}" Margin="0,0,0,10" />
+                                    <TextBlock Text="当前隔离位置（文件仍在原盘，隔离释放 0 字节）" Style="{StaticResource LabelText}" />
+                                    <TextBox Text="{Binding SelectedItem.QuarantinePath, Mode=OneWay}" Style="{StaticResource SelectableText}"
+                                             Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,10" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding SelectedItem.SizeText}" FontFamily="{StaticResource MonoFont}" FontWeight="SemiBold" Margin="0,0,14,0" />
+                                        <TextBlock Text="{Binding SelectedItem.CreatedText}" FontFamily="{StaticResource MonoFont}" FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </DockPanel>
+        </Grid>
+
+        <!-- ===== 底栏 ===== -->
+        <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="0,1,0,0" Padding="18,10">
+            <StackPanel>
+                <ProgressBar IsIndeterminate="{Binding IsBusy}" Margin="0,0,0,8"
+                             Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisConverter}}"
+                             AutomationProperties.Name="隔离区操作进度" />
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
+                        <Button Content="刷新" Command="{Binding LoadCommand}" Margin="0,0,8,0"
+                                AutomationProperties.AutomationId="RefreshQuarantineButton" />
+                        <Button Content="还原选中" Command="{Binding RestoreSelectedCommand}" Style="{StaticResource PrimaryButton}"
+                                Margin="0,0,8,0" AutomationProperties.AutomationId="RestoreSelectedButton" />
+                        <Button Content="关闭" Click="Close_Click" AutomationProperties.AutomationId="CloseQuarantineButton" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"
+                               AutomationProperties.AutomationId="QuarantineStatusMessage" />
+                </DockPanel>
             </StackPanel>
-            <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" />
-        </DockPanel>
+        </Border>
     </Grid>
 </Window>

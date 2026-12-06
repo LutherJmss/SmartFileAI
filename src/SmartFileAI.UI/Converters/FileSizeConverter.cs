@@ -9,10 +9,20 @@ public sealed class FileSizeConverter : IValueConverter
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
-        if (value is not long bytes || bytes < 0) return "-";
+        // R5: besides long (file sizes / scan totals) also accept the decimal used by
+        // CleanupCandidatesViewModel.SelectedEstimatedBytes and other integral sizes.
+        decimal bytes;
+        switch (value)
+        {
+            case long l: bytes = l; break;
+            case int i: bytes = i; break;
+            case decimal d: bytes = d; break;
+            default: return "-";
+        }
+        if (bytes < 0) return "-";
         if (bytes == 0) return "0 B";
         int unit = 0;
-        double size = bytes;
+        decimal size = bytes;
         while (size >= 1024 && unit < Units.Length - 1)
         {
             size /= 1024;

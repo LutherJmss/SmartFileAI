@@ -4,6 +4,7 @@ using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SmartFileAI.Core.Interfaces;
+using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Cleanup;
 using SmartFileAI.Core.Models.Enums;
 using SmartFileAI.UI.Services;
@@ -18,9 +19,13 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     private readonly ICleanupIndexReader _reader;
     private readonly ICleanupAnalyzer _analyzer;
     private readonly ICleanupUiScheduler _ui;
+    private readonly IFileRepository? _repository;
+    private readonly IBatchQuarantineCoordinator? _batchQuarantine;
+    private readonly IBatchQuarantineConfirmation? _batchConfirmation;
     private readonly int _candidateLimit;
     private readonly CleanupCandidateCollection _rows = new();
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _quarantineCts;
     private long _runId;
     private volatile bool _closed;
 
@@ -31,7 +36,11 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         private set { if (SetProperty(ref _scopePath, value)) StartAnalysisCommand.NotifyCanExecuteChanged(); }
     }
     [ObservableProperty] private bool _isRunning;
+    [ObservableProperty] private bool _isQuarantining;
     [ObservableProperty] private bool _isPartial;
+    [ObservableProperty] private bool _hasCompletedRun;
+    [ObservableProperty] private string _indexFreshnessText = string.Empty;
+    [ObservableProperty] private bool _isIndexStale;
     [ObservableProperty] private string _statusMessage = "请选择目录或驱动器。";
     [ObservableProperty] private long _analyzedCount;
     [ObservableProperty] private int _candidateCount;
@@ -43,17 +52,22 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     [ObservableProperty] private decimal _selectedEstimatedBytes;
     [ObservableProperty] private CleanupCandidateRowViewModel? _selectedCandidate;
     public ReadOnlyObservableCollection<CleanupCandidateRowViewModel> Candidates { get; }
-    public bool CanStartAnalysis => !_closed && !IsRunning && !string.IsNullOrWhiteSpace(ScopePath);
-    public bool CanCancelAnalysis => !_closed && IsRunning;
+    public bool CanStartAnalysis => !_closed && !IsRunning && !IsQuarantining && !string.IsNullOrWhiteSpace(ScopePath);
+    public bool CanCancelAnalysis => !_closed && (IsRunning || IsQuarantining);
+    public bool CanQuarantineSelected => !_closed && !IsRunning && !IsQuarantining && SelectedCount > 0 && _batchQuarantine is not null;
 
     public CleanupCandidatesViewModel(ICleanupIndexReader reader, ICleanupAnalyzer analyzer,
-        ICleanupUiScheduler ui, int candidateLimit = DefaultCandidateLimit)
+        ICleanupUiScheduler ui, int candidateLimit = DefaultCandidateLimit,
+        IFileRepository? repository = null,
+        IBatchQuarantineCoordinator? batchQuarantine = null,
+        IBatchQuarantineConfirmation? batchConfirmation = null)
     {
         if (candidateLimit is < 1 or > DefaultCandidateLimit) throw new ArgumentOutOfRangeException(nameof(candidateLimit));
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(analyzer);
         ArgumentNullException.ThrowIfNull(ui);
         _reader = reader; _analyzer = analyzer; _ui = ui; _candidateLimit = candidateLimit;
+        _repository = repository; _batchQuarantine = batchQuarantine; _batchConfirmation = batchConfirmation;
         Candidates = new ReadOnlyObservableCollection<CleanupCandidateRowViewModel>(_rows);
     }
 
@@ -63,11 +77,45 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         if (IsRunning) throw new InvalidOperationException("分析期间不能更改范围。");
         ScopePath = CleanupScopePath.Normalize(scope);
         StatusMessage = $"分析范围：{ScopePath}";
+        _ = RefreshIndexFreshnessAsync(ScopePath);
+    }
+
+    private async Task RefreshIndexFreshnessAsync(string scope)
+    {
+        if (_repository is null || _closed) return;
+        try
+        {
+            var snapshot = await _repository.GetLatestCompletedScanAsync(scope).ConfigureAwait(false);
+            var (text, stale) = ScanSnapshotInfo.FormatFreshness(snapshot);
+            if (_closed) return;
+            await _ui.InvokeAsync(() =>
+            {
+                if (!_closed && string.Equals(ScopePath, scope, StringComparison.OrdinalIgnoreCase))
+                {
+                    IndexFreshnessText = text;
+                    IsIndexStale = stale;
+                }
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch { /* Non-fatal presentation hint */ }
     }
     partial void OnIsRunningChanged(bool value)
     {
         StartAnalysisCommand.NotifyCanExecuteChanged();
         CancelAnalysisCommand.NotifyCanExecuteChanged();
+        QuarantineSelectedCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnIsQuarantiningChanged(bool value)
+    {
+        StartAnalysisCommand.NotifyCanExecuteChanged();
+        CancelAnalysisCommand.NotifyCanExecuteChanged();
+        QuarantineSelectedCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnSelectedCountChanged(int value)
+    {
+        QuarantineSelectedCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand(CanExecute = nameof(CanStartAnalysis))]
@@ -89,6 +137,7 @@ public partial class CleanupCandidatesViewModel : ObservableObject
             await PublishAsync(run, () =>
             {
                 IsPartial = capped;
+                HasCompletedRun = true;
                 StatusMessage = capped ? $"已达到 {_candidateLimit:N0} 个候选显示上限；仅为部分结果，未完成全范围分析。"
                     : "索引分析完成；未执行任何删除。";
             }, cts.Token).ConfigureAwait(false);
@@ -118,6 +167,99 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     {
         try { _cts?.Cancel(); }
         catch (ObjectDisposedException) { /* run already finalized */ }
+        try { _quarantineCts?.Cancel(); }
+        catch (ObjectDisposedException) { /* quarantine already finalized */ }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanQuarantineSelected))]
+    public async Task QuarantineSelectedAsync()
+    {
+        if (!CanQuarantineSelected || _batchQuarantine is null) return;
+
+        var targets = _rows
+            .Where(r => r.IsSelected && r.IsEligibleForSelection && !r.Candidate.Item.IsDirectory)
+            .ToList();
+        if (targets.Count == 0)
+        {
+            StatusMessage = "没有可移入隔离区的普通文件（目录暂不支持隔离）。";
+            return;
+        }
+
+        decimal estimatedBytes = targets.Sum(r => (decimal)r.Candidate.ReclaimableBytes);
+        if (_batchConfirmation is not null && !_batchConfirmation.ConfirmBatchQuarantine(targets, estimatedBytes))
+            return;
+
+        var qCts = new CancellationTokenSource();
+        _quarantineCts = qCts;
+        IsQuarantining = true;
+        StatusMessage = $"正在批量移入隔离区（0/{targets.Count:N0}）；文件仍在原盘，隔离释放 0 字节…";
+
+        try
+        {
+            var progress = new Progress<(int Completed, int Total, string CurrentPath)>(p =>
+            {
+                if (!_closed)
+                    StatusMessage = $"正在移入隔离区（{p.Completed:N0}/{p.Total:N0}）：{Path.GetFileName(p.CurrentPath)}";
+            });
+
+            var report = await Task.Run(
+                () => _batchQuarantine.QuarantineBatchAsync(targets.Select(t => t.FullPath), progress, qCts.Token),
+                CancellationToken.None).ConfigureAwait(false);
+
+            var succeededPaths = new HashSet<string>(
+                report.Results.Where(r => r.Outcome.IsSuccess).Select(r => r.FullPath),
+                StringComparer.OrdinalIgnoreCase);
+
+            await _ui.InvokeAsync(() =>
+            {
+                if (_closed) return;
+                foreach (var row in targets)
+                {
+                    if (!succeededPaths.Contains(row.FullPath)) continue;
+                    row.PropertyChanged -= RowSelectionChanged;
+                    if (ReferenceEquals(SelectedCandidate, row)) SelectedCandidate = null;
+                    _rows.Remove(row);
+                    switch (row.Candidate.RiskLevel)
+                    {
+                        case JunkRiskLevel.Safe: SafeCount = Math.Max(0, SafeCount - 1); break;
+                        case JunkRiskLevel.Review: ReviewCount = Math.Max(0, ReviewCount - 1); break;
+                        case JunkRiskLevel.Protected: ProtectedCount = Math.Max(0, ProtectedCount - 1); break;
+                    }
+                }
+                CandidateCount = _rows.Count;
+                UpdateSelectionTotals();
+
+                if (report.WasCancelled)
+                {
+                    StatusMessage = $"批量隔离已取消：已移入隔离区 {report.SucceededCount:N0} 项，未处理或失败 {report.TotalRequested - report.SucceededCount:N0} 项（文件仍在原盘，隔离释放 0 字节）。";
+                }
+                else if (report.FailedCount == 0)
+                {
+                    StatusMessage = $"批量隔离完成：已移入隔离区 {report.SucceededCount:N0} 项（文件仍在原盘，隔离释放 0 字节；可在“隔离区”还原）。";
+                }
+                else
+                {
+                    var firstFailure = report.Results.First(r => !r.Outcome.IsSuccess);
+                    StatusMessage = $"批量隔离结束：成功 {report.SucceededCount:N0} 项，未移入 {report.FailedCount:N0} 项（首个原因：{firstFailure.Outcome.Message}）。";
+                }
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed)
+            {
+                await _ui.InvokeAsync(() => StatusMessage = $"批量隔离失败：{ex.Message}", CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (!_closed)
+            {
+                await _ui.InvokeAsync(() => IsQuarantining = false, CancellationToken.None).ConfigureAwait(false);
+            }
+            if (ReferenceEquals(_quarantineCts, qCts)) _quarantineCts = null;
+            qCts.Dispose();
+        }
     }
 
     private async Task<bool> RunAsync(string scope, DateTime referenceTime, long run, CancellationToken token)
@@ -191,7 +333,7 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     }
     private async Task PublishTerminalAsync(long run, string status)
     {
-        try { await PublishAsync(run, () => { IsPartial = true; StatusMessage = status; }, CancellationToken.None).ConfigureAwait(false); }
+        try { await PublishAsync(run, () => { IsPartial = true; HasCompletedRun = true; StatusMessage = status; }, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Cleanup UI status: {ex.Message}"); }
     }
     private void ResetRows()
@@ -200,7 +342,7 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         SelectedCandidate = null;
         _rows.Clear();
         AnalyzedCount = 0; CandidateCount = SafeCount = ReviewCount = ProtectedCount = 0;
-        SelectedCount = 0; SelectedEstimatedBytes = 0; IsPartial = false;
+        SelectedCount = 0; SelectedEstimatedBytes = 0; IsPartial = false; HasCompletedRun = false;
     }
     private void RowSelectionChanged(object? sender, PropertyChangedEventArgs args)
     {

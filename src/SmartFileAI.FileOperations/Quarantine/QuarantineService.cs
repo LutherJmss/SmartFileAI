@@ -86,6 +86,13 @@ public sealed class QuarantineService : IQuarantineService
         finally { _gate.Release(); }
     }
 
+    public async Task<QuarantineOutcome> PurgeAsync(string id, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try { return await PurgeCoreAsync(id, cancellationToken); }
+        finally { _gate.Release(); }
+    }
+
     public Task<IReadOnlyList<QuarantineItem>> GetItemsAsync(bool includeRestored = false, CancellationToken cancellationToken = default)
         => _quarantine.GetItemsAsync(includeRestored, cancellationToken);
 
@@ -191,6 +198,9 @@ public sealed class QuarantineService : IQuarantineService
                 Sha256 = move.Sha256,
                 VolumeSerial = move.Identity?.VolumeSerialHex,
                 FileId = move.Identity?.FileIdHex,
+                IdentityProvenance = move.Identity is { IsValid: true }
+                    ? QuarantineIdentityProvenance.CapturedAtQuarantine
+                    : QuarantineIdentityProvenance.Unknown,
                 Status = QuarantineStatus.PendingQuarantine,
                 CreatedAtUtc = DateTime.UtcNow,
                 UpdatedAtUtc = DateTime.UtcNow,
@@ -309,6 +319,7 @@ public sealed class QuarantineService : IQuarantineService
             {
                 item.VolumeSerial = move.Identity!.Value.VolumeSerialHex;
                 item.FileId = move.Identity!.Value.FileIdHex;
+                item.IdentityProvenance = QuarantineIdentityProvenance.LegacyContentBound;
             }
 
             if (File.Exists(item.SourcePath) || Directory.Exists(item.SourcePath))
@@ -385,6 +396,162 @@ public sealed class QuarantineService : IQuarantineService
         }
     }
 
+    private async Task<QuarantineOutcome> PurgeCoreAsync(string id, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return new QuarantineOutcome(QuarantineStatus.Failed, "隔离记录 ID 为空。");
+
+        var item = await _quarantine.GetAsync(id, ct);
+        if (item is null)
+            return new QuarantineOutcome(QuarantineStatus.Failed, "隔离记录不存在。");
+
+        if (item.Status == QuarantineStatus.Purged)
+            return new QuarantineOutcome(QuarantineStatus.Purged, "该隔离文件已永久删除。", item);
+
+        // Hard boundary (R6.4): only verified Quarantined records may be permanently purged.
+        if (item.Status != QuarantineStatus.Quarantined)
+            return new QuarantineOutcome(QuarantineStatus.Failed,
+                "仅“已隔离”状态的条目允许永久删除；当前状态不可执行永久删除（文件未被删除）。", item);
+
+        if (!QuarantinePaths.IsQuarantinePath(item.QuarantinePath))
+            return await ReviewAsync(item, "记录的隔离路径不在应用隔离目录内，已拒绝删除并转入待核查。", ct, FileOperationType.PermanentDelete);
+
+        // Hard provenance boundary: only identities captured directly at quarantine time grant
+        // permanent-deletion eligibility. Legacy content-bound or pre-upgrade unknown rows stay restorable only.
+        if (item.IdentityProvenance != QuarantineIdentityProvenance.CapturedAtQuarantine)
+        {
+            string reason = item.IdentityProvenance == QuarantineIdentityProvenance.LegacyContentBound
+                ? "该隔离记录的对象标识系旧记录按内容补绑获得，而非隔离时采集的原始对象标识，不允许执行永久删除；文件未被删除，仍可按既有流程还原。"
+                : "该隔离记录缺少隔离时采集的原始对象标识来源证明（旧记录或升级前历史记录），不允许执行永久删除；文件未被删除，仍可按既有流程还原。";
+            return new QuarantineOutcome(QuarantineStatus.Failed, reason, item);
+        }
+
+        // Hard identity boundary: permanent deletion requires a valid, complete persisted kernel identity
+        // already recorded in the database. Never backfill identity from the current file during purge.
+        FileObjectIdentity? recorded = FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId);
+        if (recorded is not { } expected || !expected.IsValid)
+        {
+            return new QuarantineOutcome(QuarantineStatus.Failed,
+                "该隔离记录缺少完整且有效的持久化对象标识（卷号或文件 ID 缺失、不完整或无效），已拒绝永久删除；文件未被删除，旧记录仍可按既有流程还原。",
+                item);
+        }
+
+        VerifiedFileMove move;
+        try { move = VerifiedFileMove.Open(_fileSystem, item.QuarantinePath, requireIdentity: true); }
+        catch (FileObjectException ex) when (ex.IsNotFound)
+        {
+            return await ReviewAsync(item, "隔离位置不存在该文件，待核查；未标记为已永久删除。", ct, FileOperationType.PermanentDelete);
+        }
+        catch (FileObjectException ex) when (ex.IsIdentityUnsupported)
+        {
+            return new QuarantineOutcome(QuarantineStatus.Failed,
+                $"无法读取隔离文件的内核对象标识（{ex.CodeText}），已拒绝永久删除；文件未被删除。", item);
+        }
+        catch (MoveRejectedException ex)
+        {
+            return await ReviewAsync(item, $"{ex.Message}已拒绝永久删除。", ct, FileOperationType.PermanentDelete);
+        }
+        catch (Exception ex)
+        {
+            if (FileObjectException.IsSharingConflict(ex))
+                return new QuarantineOutcome(QuarantineStatus.Failed, "隔离文件正被其他进程占用（共享冲突）；未执行删除，可稍后重试。", item);
+            return await ReviewAsync(item, $"无法打开隔离文件或读取对象标识：{Describe(ex)}未执行删除。", ct, FileOperationType.PermanentDelete);
+        }
+
+        try
+        {
+            using (move)
+            {
+                if (!move.Identity.HasValue || !move.Identity.Value.IsValid)
+                {
+                    return new QuarantineOutcome(QuarantineStatus.Failed,
+                        "无法获取有效的隔离文件对象标识，已拒绝永久删除；文件未被删除。", item);
+                }
+
+                if (!move.Identity.Value.IsSameObject(expected))
+                    return await ReviewAsync(item, "隔离位置的对象标识与记录不一致（同名文件不是原隔离对象），已拒绝永久删除。", ct, FileOperationType.PermanentDelete);
+
+                try { move.ReadContent(); }
+                catch (Exception ex)
+                {
+                    return await ReviewAsync(item, $"无法读取隔离文件内容：{Describe(ex)}未执行永久删除。", ct, FileOperationType.PermanentDelete);
+                }
+
+                if (!move.ContentMatches(item.Size, item.Sha256))
+                    return await ReviewAsync(item, "隔离文件内容与记录不一致，已拒绝永久删除并转入待核查。", ct, FileOperationType.PermanentDelete);
+
+                item.Status = QuarantineStatus.PendingPurge;
+                item.Message = "永久删除意图已持久化；文件尚未删除。";
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                await _quarantine.UpdateAsync(item, ct);
+                await LogAsync(item.SourcePath, FileOperationType.PermanentDelete, OperationResultType.QuarantinePending, item.Message);
+
+                try
+                {
+                    move.DeleteObject();
+                }
+                catch (Exception ex)
+                {
+                    item.Status = QuarantineStatus.Quarantined;
+                    item.Message = $"按句柄标记删除失败，文件仍在隔离区：{Describe(ex)}";
+                    item.UpdatedAtUtc = DateTime.UtcNow;
+                    await _quarantine.UpdateAsync(item, ct);
+                    return new QuarantineOutcome(QuarantineStatus.Failed, item.Message, item);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return await ReviewAsync(item, $"永久删除过程异常，请核查：{Describe(ex)}", ct, FileOperationType.PermanentDelete);
+        }
+
+        PurgeTargetInspection postDelete = InspectPurgeTarget(item.QuarantinePath, expected, item, verifyContentIfSameObject: false);
+        switch (postDelete.Kind)
+        {
+            case PurgeTargetKind.ConfirmedAbsent:
+                break;
+            case PurgeTargetKind.OriginalObjectPresent:
+                return await ReviewAsync(item,
+                    "句柄关闭后原隔离文件对象仍然存在（可能被其他只读句柄占用），未标记为已永久删除，待核查。",
+                    ct, FileOperationType.PermanentDelete);
+            case PurgeTargetKind.OccupiedByOtherObject:
+                return await ReviewAsync(item,
+                    $"句柄关闭后隔离位置已被其他对象占位（{postDelete.Detail}），未标记为已永久删除，待核查。",
+                    ct, FileOperationType.PermanentDelete);
+            default:
+                return await ReviewAsync(item,
+                    $"句柄关闭后无法确认隔离文件是否已删除（{postDelete.Detail}），未标记为已永久删除，待核查。",
+                    ct, FileOperationType.PermanentDelete);
+        }
+
+        TryDeleteEmptyQuarantineItemFolder(item.QuarantinePath);
+
+        item.Status = QuarantineStatus.Purged;
+        item.Message = $"已永久删除隔离文件；文件大小 {item.Size:N0} 字节。";
+        item.UpdatedAtUtc = DateTime.UtcNow;
+        await _quarantine.UpdateAsync(item, ct);
+        // Do NOT delete item.SourcePath from the file index here: the purged object lived at item.QuarantinePath
+        // (excluded from indexing), and a new unrelated file B may now exist and be indexed at item.SourcePath.
+        await LogAsync(item.SourcePath, FileOperationType.PermanentDelete, OperationResultType.Success, item.Message);
+        return new QuarantineOutcome(QuarantineStatus.Purged, item.Message, item);
+    }
+
+    private static void TryDeleteEmptyQuarantineItemFolder(string quarantineFilePath)
+    {
+        try
+        {
+            string? parent = Path.GetDirectoryName(quarantineFilePath);
+            if (!string.IsNullOrEmpty(parent)
+                && QuarantinePaths.IsQuarantinePath(parent)
+                && Directory.Exists(parent)
+                && !Directory.EnumerateFileSystemEntries(parent).Any())
+            {
+                Directory.Delete(parent, recursive: false);
+            }
+        }
+        catch { /* best-effort empty folder cleanup only */ }
+    }
+
     public async Task<QuarantineReconcileReport> ReconcileAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -397,6 +564,59 @@ public sealed class QuarantineService : IQuarantineService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 FileObjectIdentity? recorded = FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId);
+
+                if (item.Status == QuarantineStatus.PendingPurge)
+                {
+                    var purgeBefore = item.Status;
+                    string purgeMessage = item.Message ?? string.Empty;
+                    FileObjectIdentity? purgeExpected = item.IdentityProvenance == QuarantineIdentityProvenance.CapturedAtQuarantine ? recorded : null;
+                    PurgeTargetInspection purgeInspection = InspectPurgeTarget(item.QuarantinePath, purgeExpected, item, verifyContentIfSameObject: true);
+                    switch (purgeInspection.Kind)
+                    {
+                        case PurgeTargetKind.ConfirmedAbsent:
+                            item.Status = QuarantineStatus.Purged;
+                            purgeMessage = $"启动恢复：隔离位置已明确不存在原文件，补记为已永久删除；文件大小 {item.Size:N0} 字节。";
+                            // Do NOT touch item.SourcePath in the file index: a new file B may now reside there.
+                            break;
+                        case PurgeTargetKind.OriginalObjectPresent:
+                            item.Status = QuarantineStatus.Quarantined;
+                            purgeMessage = "启动恢复：永久删除意图存在但原隔离对象仍在，已恢复为已隔离（未补做删除）。";
+                            break;
+                        case PurgeTargetKind.OccupiedByOtherObject:
+                            item.Status = QuarantineStatus.NeedsReview;
+                            purgeMessage = $"启动恢复：永久删除状态异常，隔离路径已被其他对象占位（{purgeInspection.Detail}），待核查；未标记为已永久删除，未补做删除。";
+                            break;
+                        default:
+                            item.Status = QuarantineStatus.NeedsReview;
+                            purgeMessage = $"启动恢复：无法检查隔离路径以确认删除结果（{purgeInspection.Detail}），待核查；未标记为已永久删除，未补做删除。";
+                            break;
+                    }
+
+                    bool purgeChanged = purgeBefore != item.Status || !string.Equals(purgeMessage, item.Message, StringComparison.Ordinal);
+                    if (purgeChanged)
+                    {
+                        item.Message = purgeMessage;
+                        item.UpdatedAtUtc = DateTime.UtcNow;
+                        await _quarantine.UpdateAsync(item, cancellationToken);
+                        await LogAsync(item.SourcePath, FileOperationType.PermanentDelete,
+                            item.Status switch
+                            {
+                                QuarantineStatus.Purged => OperationResultType.Success,
+                                QuarantineStatus.NeedsReview => OperationResultType.QuarantineNeedsReview,
+                                _ => OperationResultType.QuarantinePending
+                            }, "启动恢复：" + purgeMessage);
+                    }
+
+                    switch (item.Status)
+                    {
+                        case QuarantineStatus.Quarantined: quarantined++; break;
+                        case QuarantineStatus.Purged: break;
+                        case QuarantineStatus.NeedsReview: needsReview++; break;
+                        default: pending++; break;
+                    }
+                    continue;
+                }
+
                 EndState source = InspectEnd(item.SourcePath, recorded, item);
                 EndState quarantinedEnd = InspectEnd(item.QuarantinePath, recorded, item);
                 bool sourceExists = source.ExistsAsFile, quarantineExists = quarantinedEnd.ExistsAsFile;
@@ -414,6 +634,7 @@ public sealed class QuarantineService : IQuarantineService
                     {
                         item.VolumeSerial = learned.Value.VolumeSerialHex;
                         item.FileId = learned.Value.FileIdHex;
+                        item.IdentityProvenance = QuarantineIdentityProvenance.LegacyContentBound;
                         bound = true;
                         if (!message.Contains(LegacyBindingNote, StringComparison.Ordinal)) message += LegacyBindingNote;
                     }
@@ -474,6 +695,7 @@ public sealed class QuarantineService : IQuarantineService
                         }
                         break;
 
+
                     case QuarantineStatus.Conflict:
                     case QuarantineStatus.NeedsReview:
                     case QuarantineStatus.Failed:
@@ -505,6 +727,7 @@ public sealed class QuarantineService : IQuarantineService
                             {
                                 QuarantineStatus.Quarantined => OperationResultType.Success,
                                 QuarantineStatus.Restored => OperationResultType.Success,
+                                QuarantineStatus.Purged => OperationResultType.Success,
                                 QuarantineStatus.Conflict => OperationResultType.QuarantineConflict,
                                 QuarantineStatus.NeedsReview => OperationResultType.QuarantineNeedsReview,
                                 _ => OperationResultType.QuarantinePending
@@ -516,6 +739,7 @@ public sealed class QuarantineService : IQuarantineService
                 {
                     case QuarantineStatus.Quarantined: quarantined++; break;
                     case QuarantineStatus.Restored: restored++; break;
+                    case QuarantineStatus.Purged: break;
                     case QuarantineStatus.Conflict: conflict++; break;
                     case QuarantineStatus.NeedsReview: needsReview++; break;
                     case QuarantineStatus.Failed: failed++; break;
@@ -568,6 +792,123 @@ public sealed class QuarantineService : IQuarantineService
         }
     }
 
+    private enum PurgeTargetKind
+    {
+        ConfirmedAbsent,
+        OriginalObjectPresent,
+        OccupiedByOtherObject,
+        Unverifiable
+    }
+
+    private readonly record struct PurgeTargetInspection(PurgeTargetKind Kind, string Detail);
+
+    /// <summary>
+    /// Inspects a quarantine path specifically to verify post-delete or PendingPurge status.
+    /// Distinguishes confirmed absence, original object still present, another object occupying the path
+    /// (including directories and reparse points), and unverifiable inspection failures (access denied,
+    /// sharing conflicts, unreadable attributes/identity). Never treats errors, directories, or reparse
+    /// points as proof of deletion.
+    /// </summary>
+    private PurgeTargetInspection InspectPurgeTarget(string path, FileObjectIdentity? recorded, QuarantineItem item, bool verifyContentIfSameObject)
+    {
+        SafeFileHandle? handle;
+        try
+        {
+            handle = _fileSystem.TryOpenForInspection(path);
+        }
+        catch (FileObjectException ex) when (ex.IsSharingViolation)
+        {
+            return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法检查隔离路径（共享冲突，{ex.CodeText}）");
+        }
+        catch (FileObjectException ex) when (ex.Status == 5 || ex.IsDeletePending)
+        {
+            return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法检查隔离路径（访问被拒绝或句柄仍待释放，{ex.CodeText}）");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法检查隔离路径（访问被拒绝：{ex.Message}）");
+        }
+        catch (Exception ex)
+        {
+            return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法检查隔离路径（{Describe(ex)}）");
+        }
+
+        if (handle is null)
+        {
+            if (recorded is null || !recorded.Value.IsValid)
+            {
+                return new PurgeTargetInspection(PurgeTargetKind.Unverifiable,
+                    "记录缺少完整且有效的持久化对象标识，无法核验永久删除状态");
+            }
+            return new PurgeTargetInspection(PurgeTargetKind.ConfirmedAbsent, "隔离位置已明确不存在该对象");
+        }
+
+        using (handle)
+        {
+            FileObjectAttributes attributes;
+            try { attributes = _fileSystem.GetAttributes(handle); }
+            catch (Exception ex)
+            {
+                return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法读取隔离路径属性（{Describe(ex)}）");
+            }
+
+            if (attributes.IsReparsePoint)
+                return new PurgeTargetInspection(PurgeTargetKind.OccupiedByOtherObject, "隔离路径当前为重解析点或链接（非原隔离文件）");
+
+            if (attributes.IsDirectory)
+                return new PurgeTargetInspection(PurgeTargetKind.OccupiedByOtherObject, "隔离路径当前为目录（非原隔离文件）");
+
+            if (recorded is not { } expected || !expected.IsValid)
+            {
+                return new PurgeTargetInspection(PurgeTargetKind.Unverifiable,
+                    "记录缺少完整且有效的持久化对象标识，无法核验隔离路径对象身份");
+            }
+
+            FileObjectIdentity actual;
+            try { actual = _fileSystem.GetIdentity(handle); }
+            catch (Exception ex)
+            {
+                return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法读取隔离路径对象标识（{Describe(ex)}）");
+            }
+
+            if (!actual.IsValid)
+                return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, "读取到的隔离路径对象标识无效，无法确认删除结果");
+
+            if (!actual.IsSameObject(expected))
+                return new PurgeTargetInspection(PurgeTargetKind.OccupiedByOtherObject, "隔离路径已被其他文件对象占位（对象标识与原隔离记录不一致）");
+
+            try
+            {
+                string finalPath = _fileSystem.GetFinalPath(handle);
+                if (!VerifiedFileMove.PathsEqual(finalPath, path))
+                    return new PurgeTargetInspection(PurgeTargetKind.OccupiedByOtherObject, $"隔离路径实际解析为“{finalPath}”（可能存在重解析点或链接）");
+            }
+            catch (Exception ex)
+            {
+                return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法核验隔离路径最终解析位置（{Describe(ex)}）");
+            }
+
+            if (verifyContentIfSameObject)
+            {
+                try
+                {
+                    string hash = _fileSystem.ComputeSha256(handle, out long size);
+                    if (size != item.Size || !string.Equals(hash, item.Sha256, StringComparison.OrdinalIgnoreCase))
+                        return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, "原隔离对象仍在但内容与记录不一致");
+                }
+                catch (Exception ex)
+                {
+                    string reason = FileObjectException.IsSharingConflict(ex)
+                        ? $"共享冲突，{Describe(ex)}"
+                        : Describe(ex);
+                    return new PurgeTargetInspection(PurgeTargetKind.Unverifiable, $"无法读取原隔离对象内容（{reason}）");
+                }
+            }
+
+            return new PurgeTargetInspection(PurgeTargetKind.OriginalObjectPresent, "原隔离文件对象仍然存在");
+        }
+    }
+
     // Asks the kernel where the object is after a failed rename call; a failed call normally leaves it in place.
     private static bool MovedAnyway(VerifiedFileMove move, string expectedPath)
     {
@@ -592,13 +933,13 @@ public sealed class QuarantineService : IQuarantineService
     private static string Describe(Exception ex)
         => ex is FileObjectException failure ? $"{failure.Message}（{failure.CodeText}）" : $"{ex.Message}；";
 
-    private async Task<QuarantineOutcome> ReviewAsync(QuarantineItem item, string message, CancellationToken ct)
+    private async Task<QuarantineOutcome> ReviewAsync(QuarantineItem item, string message, CancellationToken ct, FileOperationType operation = FileOperationType.Restore)
     {
         item.Status = QuarantineStatus.NeedsReview;
         item.Message = message;
         item.UpdatedAtUtc = DateTime.UtcNow;
         await _quarantine.UpdateAsync(item, ct);
-        await LogAsync(item.SourcePath, FileOperationType.Restore, OperationResultType.QuarantineNeedsReview, item.Message);
+        await LogAsync(item.SourcePath, operation, OperationResultType.QuarantineNeedsReview, item.Message);
         return new QuarantineOutcome(QuarantineStatus.NeedsReview, item.Message, item);
     }
 

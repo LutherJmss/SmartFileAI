@@ -94,6 +94,12 @@ internal interface IFileObjectSystem
     /// existing name, and never falls back to a path string, a copy or a Shell call.
     /// </summary>
     void RenameInto(SafeFileHandle file, SafeFileHandle targetDirectory, string leafName);
+
+    /// <summary>
+    /// Marks the already-opened and verified file object for deletion on handle close via
+    /// NtSetInformationFile(FileDispositionInformation). Never resolves a path string.
+    /// </summary>
+    void DeleteByHandle(SafeFileHandle file);
 }
 
 internal sealed class WindowsFileObjectSystem : IFileObjectSystem
@@ -108,7 +114,7 @@ internal sealed class WindowsFileObjectSystem : IFileObjectSystem
     private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
     private const uint FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000;
     private const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
-    private const int FileIdInfoClass = 18, FileRenameInformationClass = 10;
+    private const int FileIdInfoClass = 18, FileRenameInformationClass = 10, FileDispositionInformationClass = 13;
     private const int ErrorFileNotFound = 2, ErrorPathNotFound = 3;
     private const int RenameInfoHeaderSize = 20;   // x64: Flags@0, RootDirectory@8, FileNameLength@16, FileName@20
     private const int RenameInfoMinimumSize = 24;  // sizeof(FILE_RENAME_INFO) on x64
@@ -255,6 +261,19 @@ internal sealed class WindowsFileObjectSystem : IFileObjectSystem
             int status = NtSetInformationFile(file, out IO_STATUS_BLOCK _, buffer, (uint)size, FileRenameInformationClass);
             if (status < 0)
                 throw new FileObjectException($"按句柄重命名失败（NTSTATUS=0x{status:X8}）。", status);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    public void DeleteByHandle(SafeFileHandle file)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(1);
+        try
+        {
+            Marshal.WriteByte(buffer, 0, 1); // FILE_DISPOSITION_INFORMATION.DeleteFile = TRUE
+            int status = NtSetInformationFile(file, out IO_STATUS_BLOCK _, buffer, 1, FileDispositionInformationClass);
+            if (status < 0)
+                throw new FileObjectException($"按句柄标记删除失败（NTSTATUS=0x{status:X8}）。", status);
         }
         finally { Marshal.FreeHGlobal(buffer); }
     }
