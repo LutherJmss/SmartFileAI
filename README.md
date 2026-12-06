@@ -6,6 +6,10 @@ SmartFile AI is a Windows desktop file-management prototype built with **.NET 8,
 > The review environment has no .NET SDK or Windows/WPF runtime; current Debug/Release builds, tests, and Windows UI are not verified.
 > The RC2.2.3 figures below and `docs/VALIDATION.md` are historical records, not acceptance evidence for this snapshot.
 
+## Frontend Fix2 显示缩放验收范围（2026-12-06）
+
+本轮在 Windows 显示缩放 100%（96 DPI）下进行了界面检查。200% 缩放下的长路径显示、底部按钮布局和确认框排版均未实测。项目按此范围继续推进，200% 缩放验证不作为进入下一阶段的条件。
+
 ## Features
 
 - Browse local drives and directories with lazy-loaded tree navigation.
