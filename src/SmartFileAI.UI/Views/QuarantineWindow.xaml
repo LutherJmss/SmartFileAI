@@ -148,7 +148,7 @@
                 </Border>
 
                 <Border Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource DeckWarningCallout}">
-                    <TextBlock Text="文件仍在原盘，隔离释放 0 字节。还原时不会覆盖原路径已有文件；如遇同名冲突，两份文件均会保留，移开冲突文件后可重试还原。"
+                    <TextBlock Text="文件仍在原盘，隔离释放 0 字节。打开窗口与“刷新列表”仅展示数据库已记录状态；如在外部移动文件或处理了冲突，请点击“核查磁盘”重新校验磁盘状态。还原不会覆盖原路径已有文件。"
                                TextWrapping="Wrap" FontSize="12" />
                 </Border>
             </Grid>
@@ -205,7 +205,10 @@
                                 <Setter Property="Text" Value="隔离区当前没有条目。在主窗口选择普通文件并点击“移入隔离区”后，会显示在这里。" />
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                        <Setter Property="Text" Value="正在核对并加载隔离区条目…" />
+                                        <Setter Property="Text" Value="正在加载隔离区记录…" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsReconciling}" Value="True">
+                                        <Setter Property="Text" Value="正在核查磁盘并同步隔离区状态…" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Items.Count}" Value="0">
                                         <Setter Property="Visibility" Value="Visible" />
@@ -269,7 +272,9 @@
 
                             <Button Content="还原选中文件到原路径" Command="{Binding RestoreSelectedCommand}"
                                     HorizontalAlignment="Stretch" Height="34" Margin="0,0,0,8"
-                                    AutomationProperties.AutomationId="DetailRestoreButton">
+                                    AutomationProperties.AutomationId="DetailRestoreButton"
+                                    ToolTip="{Binding SelectedItem.RestoreButtonToolTip}"
+                                    ToolTipService.ShowOnDisabled="True">
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
                                         <Style.Triggers>
@@ -285,9 +290,10 @@
                             </Button>
 
                             <Button Content="永久删除隔离文件（不可逆）…" Command="{Binding PurgeSelectedCommand}"
-                                    HorizontalAlignment="Stretch" Height="34" Margin="0,0,0,16"
+                                    HorizontalAlignment="Stretch" Height="34" Margin="0,0,0,6"
                                     AutomationProperties.AutomationId="DetailPurgeButton"
-                                    ToolTip="仅“已隔离”条目允许执行；需再次核验对象句柄并显式勾选确认，不可逆。">
+                                    ToolTip="{Binding SelectedItem.PurgeButtonToolTip}"
+                                    ToolTipService.ShowOnDisabled="True">
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource ButtonBase}">
                                         <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
@@ -305,6 +311,10 @@
                                     </Style>
                                 </Button.Style>
                             </Button>
+                            <TextBlock Text="{Binding SelectedItem.PurgeDisabledReason}"
+                                       Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="2,0,2,14"
+                                       AutomationProperties.AutomationId="PurgeDisabledReasonText"
+                                       Visibility="{Binding SelectedItem.PurgeDisabledReason, Converter={StaticResource NullToVisConverter}}" />
 
                             <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
                                     BorderThickness="1" CornerRadius="4" Padding="12,10">
@@ -337,10 +347,16 @@
                              AutomationProperties.Name="隔离区操作进度" />
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
-                        <Button Content="刷新" Command="{Binding LoadCommand}" Margin="0,0,8,0"
+                        <Button Content="刷新列表" Command="{Binding LoadCommand}" IsEnabled="{Binding CanInteract}"
+                                Margin="0,0,8,0" ToolTip="仅从本地数据库重新加载已记录状态与计数，不重新扫描或哈希磁盘文件。"
                                 AutomationProperties.AutomationId="RefreshQuarantineButton" />
-                        <Button Content="还原选中" Command="{Binding RestoreSelectedCommand}" Style="{StaticResource PrimaryButton}"
-                                Margin="0,0,8,0" AutomationProperties.AutomationId="RestoreSelectedButton" />
+                        <Button Content="核查磁盘" Command="{Binding ReconcileCommand}" IsEnabled="{Binding CanInteract}"
+                                Margin="0,0,8,0" ToolTip="重新核查原路径与隔离区磁盘文件（包含对象标识与内容哈希校验），发现外部变化或恢复中断状态。"
+                                AutomationProperties.AutomationId="ReconcileQuarantineButton" />
+                        <Button Content="还原选中" Command="{Binding RestoreSelectedCommand}" IsEnabled="{Binding CanRestoreSelected}"
+                                ToolTip="{Binding SelectedItem.RestoreButtonToolTip}" ToolTipService.ShowOnDisabled="True"
+                                Style="{StaticResource PrimaryButton}" Margin="0,0,8,0"
+                                AutomationProperties.AutomationId="RestoreSelectedButton" />
                         <Button Content="关闭" Click="Close_Click" AutomationProperties.AutomationId="CloseQuarantineButton" />
                     </StackPanel>
                     <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"

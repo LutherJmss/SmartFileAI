@@ -49,6 +49,7 @@ public partial class App : Application
                     sp.GetRequiredService<IQuarantineDirectoryProvider>()));
                 services.AddSingleton<IBatchQuarantineCoordinator, BatchQuarantineCoordinator>();
                 services.AddSingleton<IBatchQuarantineConfirmation, WpfBatchQuarantineConfirmation>();
+                services.AddSingleton<IPurgeConfirmation, WpfPurgeConfirmation>();
                 services.AddSingleton<IMainUiInteraction, WpfMainUiInteraction>();
                 services.AddCleanupExplorer(_dbPath, new WpfCleanupUiScheduler(Dispatcher));
                 services.AddTransient<CleanupCandidatesWindow>();
