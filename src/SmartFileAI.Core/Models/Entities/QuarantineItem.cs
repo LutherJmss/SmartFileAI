@@ -15,6 +15,8 @@ public class QuarantineItem
     public string? VolumeSerial { get; set; }
     /// <summary>Kernel file identifier of the quarantined object, 32 hex characters. Null for 1R4 records.</summary>
     public string? FileId { get; set; }
+    /// <summary>Persisted provenance of VolumeSerial/FileId. Defaults to Unknown for legacy and pre-upgrade rows.</summary>
+    public QuarantineIdentityProvenance IdentityProvenance { get; set; } = QuarantineIdentityProvenance.Unknown;
     public QuarantineStatus Status { get; set; } = QuarantineStatus.PendingQuarantine;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;

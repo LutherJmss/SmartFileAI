@@ -110,6 +110,7 @@ public class SmartFileAIDbContext : DbContext
                 Sha256 TEXT NOT NULL,
                 VolumeSerial TEXT NULL,
                 FileId TEXT NULL,
+                IdentityProvenance INTEGER NOT NULL DEFAULT 0,
                 Status INTEGER NOT NULL,
                 CreatedAtUtc TEXT NOT NULL,
                 UpdatedAtUtc TEXT NOT NULL,
@@ -127,5 +128,9 @@ public class SmartFileAIDbContext : DbContext
             await Database.ExecuteSqlRawAsync("ALTER TABLE QuarantineItems ADD COLUMN VolumeSerial TEXT NULL;", cancellationToken);
         if (!columns.Contains("FileId"))
             await Database.ExecuteSqlRawAsync("ALTER TABLE QuarantineItems ADD COLUMN FileId TEXT NULL;", cancellationToken);
+        // Existing pre-upgrade databases (including rows already backfilled before provenance existed)
+        // default to 0 (Unknown) so they fail closed for permanent deletion while remaining restorable.
+        if (!columns.Contains("IdentityProvenance"))
+            await Database.ExecuteSqlRawAsync("ALTER TABLE QuarantineItems ADD COLUMN IdentityProvenance INTEGER NOT NULL DEFAULT 0;", cancellationToken);
     }
 }

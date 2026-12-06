@@ -198,6 +198,9 @@ public sealed class QuarantineService : IQuarantineService
                 Sha256 = move.Sha256,
                 VolumeSerial = move.Identity?.VolumeSerialHex,
                 FileId = move.Identity?.FileIdHex,
+                IdentityProvenance = move.Identity is { IsValid: true }
+                    ? QuarantineIdentityProvenance.CapturedAtQuarantine
+                    : QuarantineIdentityProvenance.Unknown,
                 Status = QuarantineStatus.PendingQuarantine,
                 CreatedAtUtc = DateTime.UtcNow,
                 UpdatedAtUtc = DateTime.UtcNow,
@@ -316,6 +319,7 @@ public sealed class QuarantineService : IQuarantineService
             {
                 item.VolumeSerial = move.Identity!.Value.VolumeSerialHex;
                 item.FileId = move.Identity!.Value.FileIdHex;
+                item.IdentityProvenance = QuarantineIdentityProvenance.LegacyContentBound;
             }
 
             if (File.Exists(item.SourcePath) || Directory.Exists(item.SourcePath))
@@ -411,6 +415,16 @@ public sealed class QuarantineService : IQuarantineService
 
         if (!QuarantinePaths.IsQuarantinePath(item.QuarantinePath))
             return await ReviewAsync(item, "记录的隔离路径不在应用隔离目录内，已拒绝删除并转入待核查。", ct, FileOperationType.PermanentDelete);
+
+        // Hard provenance boundary: only identities captured directly at quarantine time grant
+        // permanent-deletion eligibility. Legacy content-bound or pre-upgrade unknown rows stay restorable only.
+        if (item.IdentityProvenance != QuarantineIdentityProvenance.CapturedAtQuarantine)
+        {
+            string reason = item.IdentityProvenance == QuarantineIdentityProvenance.LegacyContentBound
+                ? "该隔离记录的对象标识系旧记录按内容补绑获得，而非隔离时采集的原始对象标识，不允许执行永久删除；文件未被删除，仍可按既有流程还原。"
+                : "该隔离记录缺少隔离时采集的原始对象标识来源证明（旧记录或升级前历史记录），不允许执行永久删除；文件未被删除，仍可按既有流程还原。";
+            return new QuarantineOutcome(QuarantineStatus.Failed, reason, item);
+        }
 
         // Hard identity boundary: permanent deletion requires a valid, complete persisted kernel identity
         // already recorded in the database. Never backfill identity from the current file during purge.
@@ -555,7 +569,8 @@ public sealed class QuarantineService : IQuarantineService
                 {
                     var purgeBefore = item.Status;
                     string purgeMessage = item.Message ?? string.Empty;
-                    PurgeTargetInspection purgeInspection = InspectPurgeTarget(item.QuarantinePath, recorded, item, verifyContentIfSameObject: true);
+                    FileObjectIdentity? purgeExpected = item.IdentityProvenance == QuarantineIdentityProvenance.CapturedAtQuarantine ? recorded : null;
+                    PurgeTargetInspection purgeInspection = InspectPurgeTarget(item.QuarantinePath, purgeExpected, item, verifyContentIfSameObject: true);
                     switch (purgeInspection.Kind)
                     {
                         case PurgeTargetKind.ConfirmedAbsent:
@@ -619,6 +634,7 @@ public sealed class QuarantineService : IQuarantineService
                     {
                         item.VolumeSerial = learned.Value.VolumeSerialHex;
                         item.FileId = learned.Value.FileIdHex;
+                        item.IdentityProvenance = QuarantineIdentityProvenance.LegacyContentBound;
                         bound = true;
                         if (!message.Contains(LegacyBindingNote, StringComparison.Ordinal)) message += LegacyBindingNote;
                     }

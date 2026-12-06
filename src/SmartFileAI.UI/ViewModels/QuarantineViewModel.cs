@@ -36,8 +36,9 @@ public sealed class QuarantineRowViewModel
     public string Message => Item.Message ?? string.Empty;
     public bool CanRestore => Item.Status is QuarantineStatus.Quarantined
         or QuarantineStatus.Conflict or QuarantineStatus.NeedsReview or QuarantineStatus.PendingRestore;
-    /// <summary>R6.4: Only verified Quarantined records may enter the irreversible purge flow.</summary>
-    public bool CanPurge => Item.Status == QuarantineStatus.Quarantined;
+    /// <summary>R6.4: Only verified Quarantined records with quarantine-time captured identity may enter the irreversible purge flow.</summary>
+    public bool CanPurge => Item.Status == QuarantineStatus.Quarantined
+        && Item.IdentityProvenance == QuarantineIdentityProvenance.CapturedAtQuarantine;
 
     // ---- R5 presentation-only helpers (do not change restore rules or status values) ----
     public QuarantineStatus Status => Item.Status;
@@ -58,7 +59,9 @@ public sealed class QuarantineRowViewModel
     };
     public string NextStepText => Item.Status switch
     {
-        QuarantineStatus.Quarantined => "可点击“还原选中”放回原路径；如确认不再需要，可在下方二次确认后“永久删除隔离文件”（不可逆）。",
+        QuarantineStatus.Quarantined => CanPurge
+            ? "可点击“还原选中”放回原路径；如确认不再需要，可在下方二次确认后“永久删除隔离文件”（不可逆）。"
+            : "可点击“还原选中”放回原路径；该记录缺少隔离时采集的原始对象标识证明，当前不支持永久删除。",
         QuarantineStatus.Conflict => "原路径存在冲突（两份文件均已保留）。请先移开或重命名原路径处的同名文件/检查父目录，再点击“还原选中”重试。",
         QuarantineStatus.NeedsReview => "系统检测到文件状态或身份异常。请先核查原路径与隔离位置，确认无误后再点击“还原选中”或“刷新”。",
         QuarantineStatus.PendingRestore => "上次还原未完成。请点击“刷新”核对磁盘状态，或再次点击“还原选中”重试。",
