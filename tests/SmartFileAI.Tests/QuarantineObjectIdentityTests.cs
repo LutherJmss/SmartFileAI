@@ -125,6 +125,7 @@ public sealed class QuarantineObjectIdentityTests : IDisposable
         public virtual string ComputeSha256(SafeFileHandle handle, out long size) => _inner.ComputeSha256(handle, out size);
         public virtual void RenameInto(SafeFileHandle file, SafeFileHandle targetDirectory, string leafName)
             => _inner.RenameInto(file, targetDirectory, leafName);
+        public virtual void DeleteByHandle(SafeFileHandle file) => _inner.DeleteByHandle(file);
     }
 
     /// <summary>A volume whose file system answers ERROR_INVALID_PARAMETER to the file id query, as exFAT does.</summary>

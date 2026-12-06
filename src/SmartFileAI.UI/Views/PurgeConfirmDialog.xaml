@@ -1,0 +1,53 @@
+<Window x:Class="SmartFileAI.UI.Views.PurgeConfirmDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="确认永久删除隔离文件（不可逆）" Width="620" Height="420" MinWidth="500" MinHeight="360"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
+        Style="{StaticResource AppWindowStyle}">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="确认永久删除该隔离文件？" Style="{StaticResource SectionText}"
+                   Foreground="{StaticResource DangerBrush}" Margin="0,0,0,10" />
+
+        <Border Grid.Row="1" Background="{StaticResource DangerBgBrush}" BorderBrush="{StaticResource DangerBorderBrush}"
+                BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,0,0,12">
+            <TextBlock Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" FontSize="{StaticResource FontCaption}"
+                       Text="此操作不可逆：文件将通过已核验的对象句柄永久删除，无法再从隔离区还原。审计记录会保留在本地数据库中。" />
+        </Border>
+
+        <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,0,0,12">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                    <TextBlock Text="文件名称" Style="{StaticResource LabelText}" />
+                    <TextBlock x:Name="FileNameText" Style="{StaticResource BodyText}" FontWeight="SemiBold" Margin="0,0,0,10" />
+
+                    <TextBlock Text="文件大小" Style="{StaticResource LabelText}" />
+                    <TextBlock x:Name="SizeTextBlock" Style="{StaticResource MetricValueText}" Foreground="{StaticResource DangerBrush}" Margin="0,0,0,10" />
+
+                    <TextBlock Text="原路径" Style="{StaticResource LabelText}" />
+                    <TextBox x:Name="SourcePathBox" Style="{StaticResource SelectableText}" Margin="0,0,0,10" />
+
+                    <TextBlock Text="当前隔离位置" Style="{StaticResource LabelText}" />
+                    <TextBox x:Name="QuarantinePathBox" Style="{StaticResource SelectableText}" Foreground="{StaticResource TextSecondaryBrush}" />
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <CheckBox Grid.Row="3" x:Name="ConfirmCheckBox" Margin="0,0,0,14"
+                  Content="我已确认该文件不再需要还原，同意永久删除"
+                  Checked="ConfirmCheckBox_Changed" Unchecked="ConfirmCheckBox_Changed" />
+
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="取消" IsCancel="True" IsDefault="True" Margin="0,0,8,0" MinWidth="96" />
+            <Button x:Name="PurgeButton" Content="永久删除隔离文件" IsEnabled="False" Click="Purge_Click"
+                    Foreground="{StaticResource DangerBrush}" BorderBrush="{StaticResource DangerBorderBrush}" MinWidth="136" />
+        </StackPanel>
+    </Grid>
+</Window>

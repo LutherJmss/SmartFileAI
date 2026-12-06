@@ -2,6 +2,7 @@ using System.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using SmartFileAI.Core.Interfaces;
+using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
 
@@ -324,6 +325,42 @@ WHERE FullPath = {normalized} COLLATE NOCASE
         {
             _writeGate.Release();
         }
+    }
+
+    public async Task<ScanSnapshotInfo?> GetLatestCompletedScanAsync(string scopePath, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        if (string.IsNullOrWhiteSpace(scopePath)) return null;
+
+        string normalizedScope = NormalizeDirectoryPath(scopePath);
+        await using var context = CreateContext();
+        var completed = await context.ScanHistories
+            .AsNoTracking()
+            .Where(s => s.IsCompleted && s.EndTime != null)
+            .OrderByDescending(s => s.EndTime)
+            .ToListAsync(cancellationToken);
+
+        foreach (var scan in completed)
+        {
+            string scanRoot = NormalizeDirectoryPath(scan.Drive);
+            if (ScopeCoveredBy(normalizedScope, scanRoot))
+            {
+                DateTime completedUtc = DateTime.SpecifyKind(scan.EndTime!.Value, DateTimeKind.Utc);
+                return new ScanSnapshotInfo(scanRoot, completedUtc, scan.FileCount, scan.TotalSizeBytes);
+            }
+        }
+        return null;
+    }
+
+    private static bool ScopeCoveredBy(string scopePath, string scanRoot)
+    {
+        if (string.IsNullOrWhiteSpace(scanRoot)) return false;
+        if (string.Equals(scopePath, scanRoot, StringComparison.OrdinalIgnoreCase)) return true;
+
+        string prefix = scanRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? scanRoot
+            : scanRoot + Path.DirectorySeparatorChar;
+        return scopePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     private static FileItem NormalizeItem(FileItem item) => new()

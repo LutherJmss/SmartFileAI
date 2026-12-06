@@ -128,6 +128,15 @@ internal sealed class VerifiedFileMove : IDisposable
         FinalPath = _fileSystem.GetFinalPath(_file);
     }
 
+    /// <summary>
+    /// Marks the already-verified object behind this handle for deletion on handle close (R6.4).
+    /// Must only be called after identity and content verification have succeeded.
+    /// </summary>
+    public void DeleteObject()
+    {
+        _fileSystem.DeleteByHandle(_file);
+    }
+
     /// <summary>Asks the kernel where the object is now; used after a failed rename call.</summary>
     public void RefreshFinalPath() => FinalPath = _fileSystem.GetFinalPath(_file);
 

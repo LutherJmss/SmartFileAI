@@ -53,7 +53,9 @@ public sealed class QuarantineRepository : IQuarantineRepository, IDisposable
     {
         await using var context = CreateContext();
         return await context.QuarantineItems.AsNoTracking()
-            .Where(x => x.SourcePath == sourcePath && x.Status != QuarantineStatus.Restored)
+            .Where(x => x.SourcePath == sourcePath
+                        && x.Status != QuarantineStatus.Restored
+                        && x.Status != QuarantineStatus.Purged)
             .OrderByDescending(x => x.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
     }
@@ -63,7 +65,7 @@ public sealed class QuarantineRepository : IQuarantineRepository, IDisposable
         await using var context = CreateContext();
         IQueryable<QuarantineItem> query = context.QuarantineItems.AsNoTracking();
         if (!includeRestored)
-            query = query.Where(x => x.Status != QuarantineStatus.Restored);
+            query = query.Where(x => x.Status != QuarantineStatus.Restored && x.Status != QuarantineStatus.Purged);
         return await query.OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
     }
 

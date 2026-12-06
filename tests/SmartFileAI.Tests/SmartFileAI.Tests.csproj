@@ -30,6 +30,10 @@
     <Compile Include="..\..\src\SmartFileAI.UI\ViewModels\CleanupCandidateCollection.cs" Link="CleanupExplorer\ViewModels\CleanupCandidateCollection.cs" />
     <Compile Include="..\..\src\SmartFileAI.UI\ViewModels\CleanupCandidatesViewModel.cs" Link="CleanupExplorer\ViewModels\CleanupCandidatesViewModel.cs" />
     <Compile Include="..\..\src\SmartFileAI.UI\Services\ICleanupUiScheduler.cs" Link="CleanupExplorer\Services\ICleanupUiScheduler.cs" />
+    <Compile Include="..\..\src\SmartFileAI.UI\Services\IBatchQuarantineConfirmation.cs" Link="CleanupExplorer\Services\IBatchQuarantineConfirmation.cs" />
     <Compile Include="..\..\src\SmartFileAI.UI\Services\CleanupExplorerServices.cs" Link="CleanupExplorer\Services\CleanupExplorerServices.cs" />
+    <Compile Include="..\..\src\SmartFileAI.UI\Services\IMainUiInteraction.cs" Link="Main\Services\IMainUiInteraction.cs" />
+    <Compile Include="..\..\src\SmartFileAI.UI\ViewModels\DirectoryNodeViewModel.cs" Link="Main\ViewModels\DirectoryNodeViewModel.cs" />
+    <Compile Include="..\..\src\SmartFileAI.UI\ViewModels\MainViewModel.cs" Link="Main\ViewModels\MainViewModel.cs" />
   </ItemGroup>
 </Project>

@@ -17,7 +17,14 @@ public static class CleanupExplorerServices
         services.AddTransient<ICleanupAnalyzer, RuleBasedCleanupAnalyzer>();
         services.AddTransient<IAICleanupAnalyzer, MockAICleanupAnalyzer>();
         // Non-disposable transient VMs are owned by each window, not retained in the root container's disposal list.
-        services.AddTransient<CleanupCandidatesViewModel>();
+        services.AddTransient(sp => new CleanupCandidatesViewModel(
+            sp.GetRequiredService<ICleanupIndexReader>(),
+            sp.GetRequiredService<ICleanupAnalyzer>(),
+            sp.GetRequiredService<ICleanupUiScheduler>(),
+            CleanupCandidatesViewModel.DefaultCandidateLimit,
+            sp.GetService<IFileRepository>(),
+            sp.GetService<IBatchQuarantineCoordinator>(),
+            sp.GetService<IBatchQuarantineConfirmation>()));
         return services;
     }
 }

@@ -8,5 +8,7 @@ public enum QuarantineStatus
     Restored,
     Conflict,
     NeedsReview,
-    Failed
+    Failed,
+    PendingPurge,
+    Purged
 }

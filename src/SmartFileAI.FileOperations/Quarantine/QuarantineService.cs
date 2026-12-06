@@ -86,6 +86,13 @@ public sealed class QuarantineService : IQuarantineService
         finally { _gate.Release(); }
     }
 
+    public async Task<QuarantineOutcome> PurgeAsync(string id, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try { return await PurgeCoreAsync(id, cancellationToken); }
+        finally { _gate.Release(); }
+    }
+
     public Task<IReadOnlyList<QuarantineItem>> GetItemsAsync(bool includeRestored = false, CancellationToken cancellationToken = default)
         => _quarantine.GetItemsAsync(includeRestored, cancellationToken);
 
@@ -385,6 +392,116 @@ public sealed class QuarantineService : IQuarantineService
         }
     }
 
+    private async Task<QuarantineOutcome> PurgeCoreAsync(string id, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return new QuarantineOutcome(QuarantineStatus.Failed, "隔离记录 ID 为空。");
+
+        var item = await _quarantine.GetAsync(id, ct);
+        if (item is null)
+            return new QuarantineOutcome(QuarantineStatus.Failed, "隔离记录不存在。");
+
+        if (item.Status == QuarantineStatus.Purged)
+            return new QuarantineOutcome(QuarantineStatus.Purged, "该隔离文件已永久删除。", item);
+
+        // Hard boundary (R6.4): only verified Quarantined records may be permanently purged.
+        if (item.Status != QuarantineStatus.Quarantined)
+            return new QuarantineOutcome(QuarantineStatus.Failed,
+                "仅“已隔离”状态的条目允许永久删除；当前状态不可执行永久删除（文件未被删除）。", item);
+
+        if (!QuarantinePaths.IsQuarantinePath(item.QuarantinePath))
+            return await ReviewAsync(item, "记录的隔离路径不在应用隔离目录内，已拒绝删除并转入待核查。", ct);
+
+        VerifiedFileMove move;
+        try { move = VerifiedFileMove.Open(_fileSystem, item.QuarantinePath, requireIdentity: false); }
+        catch (FileObjectException ex) when (ex.IsNotFound)
+        {
+            return await ReviewAsync(item, "隔离位置不存在该文件，待核查；未标记为已永久删除。", ct);
+        }
+        catch (MoveRejectedException ex)
+        {
+            return await ReviewAsync(item, $"{ex.Message}已拒绝永久删除。", ct);
+        }
+        catch (Exception ex)
+        {
+            if (FileObjectException.IsSharingConflict(ex))
+                return new QuarantineOutcome(QuarantineStatus.Failed, "隔离文件正被其他进程占用（共享冲突）；未执行删除，可稍后重试。", item);
+            return await ReviewAsync(item, $"无法打开隔离文件：{Describe(ex)}未执行删除。", ct);
+        }
+
+        try
+        {
+            using (move)
+            {
+                FileObjectIdentity? recorded = FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId);
+                if (recorded is { } expected && (!move.Identity.HasValue || !move.Identity.Value.IsSameObject(expected)))
+                    return await ReviewAsync(item, "隔离位置的对象标识与记录不一致（同名文件不是原隔离对象），已拒绝永久删除。", ct);
+
+                try { move.ReadContent(); }
+                catch (Exception ex)
+                {
+                    return await ReviewAsync(item, $"无法读取隔离文件内容：{Describe(ex)}未执行永久删除。", ct);
+                }
+
+                if (!move.ContentMatches(item.Size, item.Sha256))
+                    return await ReviewAsync(item, "隔离文件内容与记录不一致，已拒绝永久删除并转入待核查。", ct);
+
+                item.Status = QuarantineStatus.PendingPurge;
+                item.Message = "永久删除意图已持久化；文件尚未删除。";
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                await _quarantine.UpdateAsync(item, ct);
+                await LogAsync(item.SourcePath, FileOperationType.PermanentDelete, OperationResultType.QuarantinePending, item.Message);
+
+                try
+                {
+                    move.DeleteObject();
+                }
+                catch (Exception ex)
+                {
+                    item.Status = QuarantineStatus.Quarantined;
+                    item.Message = $"按句柄标记删除失败，文件仍在隔离区：{Describe(ex)}";
+                    item.UpdatedAtUtc = DateTime.UtcNow;
+                    await _quarantine.UpdateAsync(item, ct);
+                    return new QuarantineOutcome(QuarantineStatus.Failed, item.Message, item);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return await ReviewAsync(item, $"永久删除过程异常，请核查：{Describe(ex)}", ct);
+        }
+
+        if (File.Exists(item.QuarantinePath))
+            return await ReviewAsync(item, "句柄关闭后隔离文件仍然存在（可能被其他只读句柄占用），待核查。", ct);
+
+        TryDeleteEmptyQuarantineItemFolder(item.QuarantinePath);
+
+        item.Status = QuarantineStatus.Purged;
+        item.Message = $"已永久删除隔离文件；文件大小 {item.Size:N0} 字节。";
+        item.UpdatedAtUtc = DateTime.UtcNow;
+        await _quarantine.UpdateAsync(item, ct);
+        // Do NOT delete item.SourcePath from the file index here: the purged object lived at item.QuarantinePath
+        // (excluded from indexing), and a new unrelated file B may now exist and be indexed at item.SourcePath.
+        await LogAsync(item.SourcePath, FileOperationType.PermanentDelete, OperationResultType.Success, item.Message);
+        return new QuarantineOutcome(QuarantineStatus.Purged, item.Message, item);
+    }
+
+    private static void TryDeleteEmptyQuarantineItemFolder(string quarantineFilePath)
+    {
+        try
+        {
+            string? parent = Path.GetDirectoryName(quarantineFilePath);
+            if (!string.IsNullOrEmpty(parent)
+                && QuarantinePaths.IsQuarantinePath(parent)
+                && Directory.Exists(parent)
+                && !Directory.EnumerateFileSystemEntries(parent).Any())
+            {
+                Directory.Delete(parent, recursive: false);
+            }
+        }
+        catch { /* best-effort empty folder cleanup only */ }
+    }
+
     public async Task<QuarantineReconcileReport> ReconcileAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -474,6 +591,25 @@ public sealed class QuarantineService : IQuarantineService
                         }
                         break;
 
+                    case QuarantineStatus.PendingPurge:
+                        if (!quarantineExists)
+                        {
+                            item.Status = QuarantineStatus.Purged;
+                            message = $"启动恢复：隔离文件已不存在，补记为已永久删除；文件大小 {item.Size:N0} 字节。";
+                            // Do NOT touch item.SourcePath in the file index: a new file B may now reside there.
+                        }
+                        else if (quarantineExists && quarantineMatches)
+                        {
+                            item.Status = QuarantineStatus.Quarantined;
+                            message = "启动恢复：永久删除意图存在但隔离文件仍在，已恢复为已隔离（未执行删除）。";
+                        }
+                        else
+                        {
+                            item.Status = QuarantineStatus.NeedsReview;
+                            message = "启动恢复：永久删除状态不明确，待核查；未执行删除。";
+                        }
+                        break;
+
                     case QuarantineStatus.Conflict:
                     case QuarantineStatus.NeedsReview:
                     case QuarantineStatus.Failed:
@@ -505,6 +641,7 @@ public sealed class QuarantineService : IQuarantineService
                             {
                                 QuarantineStatus.Quarantined => OperationResultType.Success,
                                 QuarantineStatus.Restored => OperationResultType.Success,
+                                QuarantineStatus.Purged => OperationResultType.Success,
                                 QuarantineStatus.Conflict => OperationResultType.QuarantineConflict,
                                 QuarantineStatus.NeedsReview => OperationResultType.QuarantineNeedsReview,
                                 _ => OperationResultType.QuarantinePending
@@ -516,6 +653,7 @@ public sealed class QuarantineService : IQuarantineService
                 {
                     case QuarantineStatus.Quarantined: quarantined++; break;
                     case QuarantineStatus.Restored: restored++; break;
+                    case QuarantineStatus.Purged: break;
                     case QuarantineStatus.Conflict: conflict++; break;
                     case QuarantineStatus.NeedsReview: needsReview++; break;
                     case QuarantineStatus.Failed: failed++; break;
