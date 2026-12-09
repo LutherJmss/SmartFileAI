@@ -157,9 +157,13 @@ public sealed class NormalScannerTests : IDisposable
             dir => directoryStream && dir.FullName == _root ? directories : dir.EnumerateDirectories(),
             dir => !directoryStream && dir.FullName == _root ? files : dir.EnumerateFiles());
         var reports = new List<ScanProgressReport>(); var results = new List<FileItem>();
-        var error = await Assert.ThrowsAsync<IOException>(() => CollectAsync(scanner, results, reports));
+        var error = await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(scanner, results, reports));
         Assert.Contains("扫描不完整", error.Message);
         Assert.Same(failure, error.InnerException);
+        Assert.Equal(1, error.ReadErrorCount);
+        Assert.Equal(results.Count, error.ScannedItemsCount);
+        Assert.Equal(results.LongCount(item => !item.IsDirectory), error.ScannedFilesCount);
+        Assert.Equal(results.LongCount(item => item.IsDirectory) + 1, error.ScannedDirectoriesCount);
         Assert.Contains(results, item => item.FullPath == (directoryStream ? rootFile : childFile));
         Assert.Equal(stage == "GetEnumerator" ? 0 : 1, directoryStream ? directories.DisposeCalls : files.DisposeCalls);
         Assert.Contains(reports, report => report.WarningMessage?.Contains(failure.Message, StringComparison.Ordinal) == true);
@@ -190,7 +194,7 @@ public sealed class NormalScannerTests : IDisposable
         var stream = new FailingEnumerable<FileInfo>(new FileInfo(path), "MoveNext", failure);
         var scanner = CreateScanner(files: _ => stream);
         var reports = new List<ScanProgressReport>(); var results = new List<FileItem>();
-        var error = await Assert.ThrowsAsync<IOException>(() => CollectAsync(scanner, results, reports));
+        var error = await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(scanner, results, reports));
         Assert.Same(failure, error.InnerException);
         Assert.Equal(path, Assert.Single(results).FullPath);
         Assert.Contains(reports, report => report.WarningMessage?.Contains(failure.GetType().Name, StringComparison.Ordinal) == true);
@@ -204,10 +208,55 @@ public sealed class NormalScannerTests : IDisposable
         string path = Path.Combine(_root, "readable.txt"); await File.WriteAllTextAsync(path, "payload");
         var scanner = CreateScanner(directories: _ => throw new UnauthorizedAccessException("test factory denied"));
         var reports = new List<ScanProgressReport>(); var results = new List<FileItem>();
-        var error = await Assert.ThrowsAsync<IOException>(() => CollectAsync(scanner, results, reports));
+        var error = await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(scanner, results, reports));
         Assert.IsType<UnauthorizedAccessException>(error.InnerException);
         Assert.Equal(path, Assert.Single(results).FullPath);
         Assert.Contains("扫描不完整", reports[^1].WarningMessage!);
+    }
+
+    [Fact]
+    public async Task ActualUnreadableBranch_ReportsAccessFailureAndScansReadableSibling()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        string denied = Path.Combine(_root, "denied");
+        string readable = Path.Combine(_root, "readable");
+        Directory.CreateDirectory(denied);
+        Directory.CreateDirectory(readable);
+        string deniedFile = Path.Combine(denied, "blocked.txt");
+        string readableFile = Path.Combine(readable, "visible.txt");
+        await File.WriteAllTextAsync(deniedFile, "blocked");
+        await File.WriteAllTextAsync(readableFile, "visible");
+
+        var security = new DirectoryInfo(denied).GetAccessControl();
+        var currentUser = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+        var denyRule = new System.Security.AccessControl.FileSystemAccessRule(currentUser,
+            System.Security.AccessControl.FileSystemRights.ReadAndExecute,
+            System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+            System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Deny);
+        security.AddAccessRule(denyRule);
+        new DirectoryInfo(denied).SetAccessControl(security);
+        try
+        {
+            try
+            {
+                _ = Directory.EnumerateFileSystemEntries(denied).ToArray();
+                Assert.Fail("The process must receive an actual access-denied error before scanning.");
+            }
+            catch (UnauthorizedAccessException) { }
+
+            var reports = new List<ScanProgressReport>();
+            var results = new List<FileItem>();
+            var error = await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(_scanner, results, reports));
+            Assert.True(error.ReadErrorCount >= 1);
+            Assert.Contains(results, item => item.FullPath == readableFile);
+            Assert.DoesNotContain(results, item => item.FullPath == deniedFile);
+        }
+        finally
+        {
+            security.RemoveAccessRuleSpecific(denyRule);
+            new DirectoryInfo(denied).SetAccessControl(security);
+        }
     }
 
     [Fact]
@@ -224,7 +273,7 @@ public sealed class NormalScannerTests : IDisposable
             return dir.FullName == _root ? new[] { new DirectoryInfo(denied), new DirectoryInfo(good) } : dir.EnumerateDirectories();
         }, attributes: entry => entry.FullName == denied ? throw new UnauthorizedAccessException("test attributes denied") : entry.Attributes);
         var reports = new List<ScanProgressReport>(); var results = new List<FileItem>();
-        await Assert.ThrowsAsync<IOException>(() => CollectAsync(scanner, results, reports));
+        await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(scanner, results, reports));
         Assert.Contains(results, item => item.FullPath == goodFile);
         Assert.DoesNotContain(results, item => item.FullPath == denied || item.FullPath == deniedFile);
         Assert.DoesNotContain(denied, traversed);
@@ -241,7 +290,7 @@ public sealed class NormalScannerTests : IDisposable
         var scanner = CreateScanner(files: _ => new[] { new FileInfo(bad), new FileInfo(good) },
             attributes: entry => entry.FullName == bad ? throw new IOException("test file attributes") : entry.Attributes);
         var reports = new List<ScanProgressReport>(); var results = new List<FileItem>();
-        await Assert.ThrowsAsync<IOException>(() => CollectAsync(scanner, results, reports));
+        await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(scanner, results, reports));
         Assert.Equal(good, Assert.Single(results).FullPath);
         Assert.Equal(1, reports[^1].ScannedFilesCount); Assert.Equal(4, reports[^1].TotalScannedSizeBytes);
         Assert.Contains("扫描不完整", reports[^1].WarningMessage!);
@@ -269,7 +318,10 @@ public sealed class NormalScannerTests : IDisposable
         var reports = new List<ScanProgressReport>(); var results = new List<FileItem>();
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CollectAsync(scanner, results, reports, cts.Token));
         Assert.Equal(cts.Token, error.CancellationToken); Assert.Equal(path, Assert.Single(results).FullPath);
-        Assert.Equal(1, stream.DisposeCalls); Assert.Empty(reports);
+        Assert.Equal(1, stream.DisposeCalls);
+        var report = Assert.Single(reports);
+        Assert.Equal(1, report.ScannedFilesCount);
+        Assert.Equal(1, report.ScannedItemsCount);
     }
 
     [Fact]
@@ -285,7 +337,9 @@ public sealed class NormalScannerTests : IDisposable
             await foreach (var _ in scanner.ScanDirectoryAsync(_root, progress, cts.Token)) { }
         });
         Assert.Equal(0, fileCalls);
-        Assert.Contains("扫描不完整", Assert.Single(reports).WarningMessage!);
+        var report = Assert.Single(reports);
+        Assert.Contains("扫描不完整", report.WarningMessage!);
+        Assert.Equal(1, report.ReadErrorCount);
     }
 
     [Fact]
@@ -305,6 +359,7 @@ public sealed class NormalScannerTests : IDisposable
         });
         Assert.True(cts.IsCancellationRequested);
         Assert.Contains("扫描不完整：遇到", reports[^1].WarningMessage!);
+        Assert.Equal(1, reports[^1].ReadErrorCount);
         Assert.All(reports, report => Assert.NotNull(report.WarningMessage));
     }
 
@@ -315,7 +370,10 @@ public sealed class NormalScannerTests : IDisposable
         var scanner = CreateScanner(directories: _ => throw failure);
         var reports = new List<ScanProgressReport>();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CollectAsync(scanner, new List<FileItem>(), reports));
-        Assert.Same(failure, error); Assert.Empty(reports);
+        Assert.Same(failure, error);
+        var report = Assert.Single(reports);
+        Assert.Equal(0, report.ScannedFilesCount);
+        Assert.Equal(1, report.ScannedDirectoriesCount);
     }
 
     [Fact]
@@ -353,7 +411,7 @@ public sealed class NormalScannerTests : IDisposable
             if (fail) { fail = false; throw new IOException("test first run only"); }
             return dir.EnumerateDirectories();
         });
-        await Assert.ThrowsAsync<IOException>(() => CollectAsync(scanner, new List<FileItem>(), new List<ScanProgressReport>()));
+        await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(scanner, new List<FileItem>(), new List<ScanProgressReport>()));
         var results = new List<FileItem>(); var reports = new List<ScanProgressReport>();
         await CollectAsync(scanner, results, reports);
         Assert.Equal(path, Assert.Single(results).FullPath);
@@ -382,7 +440,10 @@ public sealed class NormalScannerTests : IDisposable
         var traversed = new List<string>();
         var scanner = CreateScanner(dir => { traversed.Add(dir.FullName); return dir.EnumerateDirectories(); },
             attributes: entry => entry.FullName == child ? entry.Attributes | FileAttributes.ReparsePoint : entry.Attributes);
-        var results = new List<FileItem>(); await CollectAsync(scanner, results, new List<ScanProgressReport>());
+        var results = new List<FileItem>();
+        var reports = new List<ScanProgressReport>();
+        await CollectAsync(scanner, results, reports);
+        Assert.Equal(1, reports[^1].ScannedDirectoriesCount); // Only the root is traversed; the reparse point is indexed, not followed.
         Assert.Contains(results, item => item.FullPath == child && (item.Attributes & FileAttributes.ReparsePoint) != 0);
         Assert.Contains(results, item => item.FullPath == included);
         Assert.DoesNotContain(results, item => item.FullPath == excluded); Assert.DoesNotContain(child, traversed);

@@ -79,6 +79,7 @@ public sealed class R6SafetyAndWorkflowTests : IDisposable
         var freshSnap = new ScanSnapshotInfo(@"E:\Demo", now.AddMinutes(-15), 10, 100);
         var (freshText, freshStale) = ScanSnapshotInfo.FormatFreshness(freshSnap, now);
         Assert.False(freshStale);
+        Assert.Contains("上次完整扫描", freshText);
         Assert.Contains("15 分钟前", freshText);
 
         var staleSnap = new ScanSnapshotInfo(@"E:\Demo", now.AddHours(-30), 10, 100);
