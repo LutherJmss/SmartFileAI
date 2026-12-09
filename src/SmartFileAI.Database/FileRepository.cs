@@ -51,7 +51,7 @@ public sealed class FileRepository : IFileRepository, IDisposable, IAsyncDisposa
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 batch.Add(NormalizeItem(source));
-                if (batch.Count >= BatchSize)
+                if (batch.Count == BatchSize)
                 {
                     await ExecuteBatchUpsertAsync(connection, batch, cancellationToken);
                     batch.Clear();
@@ -59,9 +59,7 @@ public sealed class FileRepository : IFileRepository, IDisposable, IAsyncDisposa
             }
 
             if (batch.Count > 0)
-            {
                 await ExecuteBatchUpsertAsync(connection, batch, cancellationToken);
-            }
         }
         finally
         {
@@ -69,7 +67,29 @@ public sealed class FileRepository : IFileRepository, IDisposable, IAsyncDisposa
         }
     }
 
-    private static async Task ExecuteBatchUpsertAsync(SqliteConnection connection, IReadOnlyList<FileItem> items, CancellationToken cancellationToken)
+    public async Task<ScanBatchWriteResult> BulkInsertOrUpdateScanBatchAsync(IReadOnlyList<FileItem> items,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ThrowIfDisposed();
+        if (items.Count == 0) return new ScanBatchWriteResult(0, 0, 0);
+
+        await _writeGate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var context = CreateContext();
+            var connection = (SqliteConnection)context.Database.GetDbConnection();
+            await connection.OpenAsync(cancellationToken);
+            var normalized = items.Select(NormalizeItem).ToArray();
+            return await ExecuteBatchUpsertAsync(connection, normalized, cancellationToken);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private static async Task<ScanBatchWriteResult> ExecuteBatchUpsertAsync(SqliteConnection connection, IReadOnlyList<FileItem> items, CancellationToken cancellationToken)
     {
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         const string sql = @"
@@ -113,7 +133,12 @@ ON CONFLICT(FullPath) DO UPDATE SET
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(CancellationToken.None);
+        return new ScanBatchWriteResult(
+            items.LongCount(item => !item.IsDirectory),
+            items.LongCount(item => item.IsDirectory),
+            items.Where(item => !item.IsDirectory).Sum(item => item.Size));
     }
 
     public Task<IEnumerable<FileItem>> SearchFilesAsync(string keyword, string? extension = null, int limit = 500)

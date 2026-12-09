@@ -73,6 +73,8 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private long _scannedFileCount;
     [ObservableProperty] private long _scannedDirCount;
     [ObservableProperty] private long _scannedTotalBytes;
+    [ObservableProperty] private long _indexedFileCount;
+    [ObservableProperty] private long _indexedTotalBytes;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(FileListSourceHint))]
     private string _searchKeyword = string.Empty;
@@ -480,7 +482,8 @@ public partial class MainViewModel : ObservableObject
         IsScanning = true;
         ScanState = ScanState.Scanning;
         ScannedFileCount = ScannedDirCount = ScannedTotalBytes = 0;
-        ScanMetricsLabel = $"本次扫描 · 实际遍历目录含根目录 · {targetPath}";
+        IndexedFileCount = IndexedTotalBytes = 0;
+        ScanMetricsLabel = $"本次扫描发现 · DIRS 为实际遍历目录（含根目录） · {targetPath}";
         StatusMessage = $"正在扫描: {targetPath}";
         int? scanHistoryId = null;
         int progressOpen = 1;
@@ -498,10 +501,12 @@ public partial class MainViewModel : ObservableObject
             Interlocked.Exchange(ref progressOpen, 0);
             var report = execution.Report;
             ApplyScanReport(report);
+            IndexedFileCount = execution.PersistedFilesCount;
+            IndexedTotalBytes = execution.PersistedSizeBytes;
 
             if (execution.Error is null)
             {
-                await FinishScanHistoryAsync(scanHistoryId, isCompleted: true, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: true, execution.PersistedFilesCount, execution.PersistedSizeBytes);
                 ScanState = ScanState.Completed;
                 StatusMessage = $"扫描完成：已扫描 {report.ScannedFilesCount:N0} 个文件";
                 if (IsUsableDirectoryNode(SelectedNode))
@@ -520,14 +525,14 @@ public partial class MainViewModel : ObservableObject
                 await FinishScanHistoryAsync(scanHistoryId, isCompleted: false,
                     persistenceError.PersistedFilesCount, persistenceError.PersistedSizeBytes);
                 ScanState = ScanState.Failed;
-                string readErrorNote = persistenceError.ScanFailure is IncompleteScanException incompleteScan
-                    ? $"扫描阶段另有 {incompleteScan.ReadErrorCount:N0} 项读取错误。"
+                string readErrorNote = persistenceError.ReadErrorCount > 0
+                    ? $"扫描阶段另有 {persistenceError.ReadErrorCount:N0} 项读取错误。"
                     : string.Empty;
                 StatusMessage = $"索引写入失败；已写入 {persistenceError.PersistedFilesCount:N0} 个文件。{readErrorNote}{persistenceError.Message} 可重新扫描。";
             }
             else if (execution.Error is IncompleteScanException incomplete)
             {
-                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, execution.PersistedFilesCount, execution.PersistedSizeBytes);
                 if (incomplete.ScannedItemsCount > 0)
                 {
                     ScanState = ScanState.PartiallyCompleted;
@@ -541,13 +546,13 @@ public partial class MainViewModel : ObservableObject
             }
             else if (execution.Error is OperationCanceledException)
             {
-                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, execution.PersistedFilesCount, execution.PersistedSizeBytes);
                 ScanState = ScanState.Cancelled;
                 StatusMessage = "扫描已取消；计数仅代表取消前已扫描内容，列表可能含部分本次结果。可再次扫描重试。";
             }
             else
             {
-                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, execution.PersistedFilesCount, execution.PersistedSizeBytes);
                 ScanState = ScanState.Failed;
                 StatusMessage = $"扫描失败：{execution.Error.Message}";
             }
@@ -559,7 +564,7 @@ public partial class MainViewModel : ObservableObject
             terminalStatus = $"扫描失败：{ex.Message}";
             ScanState = ScanState.Failed;
             StatusMessage = terminalStatus;
-            await TryFinishScanHistoryAsync(scanHistoryId, ScannedFileCount, ScannedTotalBytes);
+            await TryFinishScanHistoryAsync(scanHistoryId, IndexedFileCount, IndexedTotalBytes);
         }
         finally
         {
@@ -586,6 +591,7 @@ public partial class MainViewModel : ObservableObject
         var capture = new ScanProgressCapture(uiProgress);
         var buffer = new List<FileItem>(1000);
         Exception? scanError = null;
+        bool discardTailBuffer = false;
         long yieldedItems = 0;
         long yieldedFiles = 0;
         long yieldedBytes = 0;
@@ -607,16 +613,33 @@ public partial class MainViewModel : ObservableObject
                 {
                     try
                     {
-                        await _repository.BulkInsertOrUpdateAsync(buffer, cancellationToken);
-                        CountPersistedBatch(buffer, ref persistedFiles, ref persistedDirectories, ref persistedBytes);
+                        var written = await _repository.BulkInsertOrUpdateScanBatchAsync(buffer, cancellationToken);
+                        persistedFiles += written.FileCount;
+                        persistedDirectories += written.DirectoryCount;
+                        persistedBytes += written.TotalSizeBytes;
+                        capture.SetPersistedCounts(persistedFiles, persistedDirectories, persistedBytes);
                         buffer.Clear();
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        discardTailBuffer = true;
+                        buffer.Clear(); // The atomic transaction was cancelled before commit and rolled back.
+                        scanError = new ScanCancelledException(cancellationToken, yieldedItems, yieldedFiles,
+                            capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
+                            capture.LatestReport.ReadErrorCount);
+                        break;
                     }
                     catch (Exception persistenceError)
                     {
+                        var scanFailure = capture.LatestReport.ReadErrorCount > 0
+                            ? new IncompleteScanException("扫描读取存在跳过项。", null,
+                                capture.LatestReport.ReadErrorCount, yieldedItems, yieldedFiles,
+                                capture.LatestReport.ScannedDirectoriesCount, yieldedBytes)
+                            : null;
                         buffer.Clear(); // The repository owns transaction rollback; don't retry a failed batch implicitly.
-                        scanError = new ScanPersistenceException(persistenceError, null,
-                            persistedFiles, persistedDirectories, persistedBytes);
-                        throw;
+                        throw new ScanPersistenceException(persistenceError, scanFailure,
+                            persistedFiles, persistedDirectories, persistedBytes,
+                            capture.LatestReport.ReadErrorCount);
                     }
                 }
             }
@@ -630,20 +653,33 @@ public partial class MainViewModel : ObservableObject
             scanError = ex;
         }
 
+        if (discardTailBuffer)
+            buffer.Clear();
+
         if (buffer.Count > 0)
         {
-            try
-            {
-                await _repository.BulkInsertOrUpdateAsync(buffer, CancellationToken.None);
-                CountPersistedBatch(buffer, ref persistedFiles, ref persistedDirectories, ref persistedBytes);
-                buffer.Clear();
-            }
-            catch (Exception persistenceError)
-            {
-                buffer.Clear();
-                scanError = new ScanPersistenceException(persistenceError, scanError,
-                    persistedFiles, persistedDirectories, persistedBytes);
-            }
+                try
+                {
+                    var written = await _repository.BulkInsertOrUpdateScanBatchAsync(buffer, CancellationToken.None);
+                    persistedFiles += written.FileCount;
+                    persistedDirectories += written.DirectoryCount;
+                    persistedBytes += written.TotalSizeBytes;
+                    capture.SetPersistedCounts(persistedFiles, persistedDirectories, persistedBytes);
+                    buffer.Clear();
+                }
+                catch (Exception persistenceError)
+                {
+                    buffer.Clear();
+                    long readErrorCount = scanError switch
+                    {
+                        IncompleteScanException incomplete => incomplete.ReadErrorCount,
+                        ScanCancelledException cancelled => cancelled.ReadErrorCount,
+                        _ => capture.LatestReport.ReadErrorCount
+                    };
+                    scanError = new ScanPersistenceException(persistenceError, scanError,
+                        persistedFiles, persistedDirectories, persistedBytes, readErrorCount);
+                }
+
         }
 
         var finalReport = scanError switch
@@ -653,10 +689,12 @@ public partial class MainViewModel : ObservableObject
                 incomplete.ReadErrorCount, incomplete.ScannedItemsCount),
             ScanCancelledException cancelled => new ScanProgressReport(targetPath, cancelled.ScannedFilesCount,
                 cancelled.ScannedDirectoriesCount, cancelled.TotalScannedSizeBytes, null,
-                cancelled.ReadErrorCount, cancelled.ScannedItemsCount),
+                cancelled.ReadErrorCount, cancelled.ScannedItemsCount,
+                persistedFiles, persistedDirectories, persistedBytes),
             ScanPersistenceException persistenceFailure => new ScanProgressReport(targetPath, yieldedFiles,
                 capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
-                persistenceFailure.Message, 0, yieldedItems),
+                persistenceFailure.Message, persistenceFailure.ReadErrorCount, yieldedItems,
+                persistedFiles, persistedDirectories, persistedBytes),
             _ => capture.LatestReport with
             {
                 ScannedFilesCount = yieldedFiles,
@@ -665,21 +703,13 @@ public partial class MainViewModel : ObservableObject
                 ScannedItemsCount = yieldedItems
             }
         };
-        return new ScanExecutionResult(finalReport, scanError);
-    }
-
-    private static void CountPersistedBatch(IEnumerable<FileItem> items, ref long files, ref long directories, ref long bytes)
-    {
-        foreach (var item in items)
+        finalReport = finalReport with
         {
-            if (item.IsDirectory)
-                directories++;
-            else
-            {
-                files++;
-                bytes += item.Size;
-            }
-        }
+            IndexedFilesCount = persistedFiles,
+            IndexedDirectoriesCount = persistedDirectories,
+            IndexedSizeBytes = persistedBytes
+        };
+        return new ScanExecutionResult(finalReport, scanError, persistedFiles, persistedDirectories, persistedBytes);
     }
 
     private async Task FinishScanHistoryAsync(int? scanHistoryId, bool isCompleted, long fileCount, long totalSize)
@@ -704,9 +734,12 @@ public partial class MainViewModel : ObservableObject
         ScannedTotalBytes = report.TotalScannedSizeBytes;
         ScannedItemCount = report.ScannedItemsCount;
         ScanReadErrorCount = report.ReadErrorCount;
+        IndexedFileCount = report.IndexedFilesCount;
+        IndexedTotalBytes = report.IndexedSizeBytes;
     }
 
-    private sealed record ScanExecutionResult(ScanProgressReport Report, Exception? Error);
+    private sealed record ScanExecutionResult(ScanProgressReport Report, Exception? Error,
+        long PersistedFilesCount, long PersistedDirectoriesCount, long PersistedSizeBytes);
 
     private sealed class ScanProgressCapture(IProgress<ScanProgressReport> target) : IProgress<ScanProgressReport>, IScanProgressObserver
     {
@@ -715,7 +748,24 @@ public partial class MainViewModel : ObservableObject
 
         public ScanProgressReport LatestReport { get; private set; } = new(string.Empty, 0, 0, 0);
 
-        public void Observe(ScanProgressReport report) => LatestReport = report;
+        public void Observe(ScanProgressReport report)
+            => LatestReport = report with
+            {
+                IndexedFilesCount = LatestReport.IndexedFilesCount,
+                IndexedDirectoriesCount = LatestReport.IndexedDirectoriesCount,
+                IndexedSizeBytes = LatestReport.IndexedSizeBytes
+            };
+
+        public void SetPersistedCounts(long files, long directories, long bytes)
+        {
+            LatestReport = LatestReport with
+            {
+                IndexedFilesCount = files,
+                IndexedDirectoriesCount = directories,
+                IndexedSizeBytes = bytes
+            };
+            target.Report(LatestReport);
+        }
 
         public void Report(ScanProgressReport value)
         {
@@ -724,7 +774,7 @@ public partial class MainViewModel : ObservableObject
             if (value.WarningMessage is not null || now - _lastUiReport >= UiReportInterval)
             {
                 _lastUiReport = now;
-                target.Report(value);
+                target.Report(LatestReport);
             }
         }
     }

@@ -222,6 +222,7 @@
                                 <TextBlock Text="{Binding ScanMetricsLabel}" Style="{StaticResource DeckLabelText}"
                                            TextTrimming="CharacterEllipsis" ToolTip="{Binding ScanMetricsLabel}"
                                            AutomationProperties.AutomationId="ScanMetricsSource" Margin="0,0,0,6" />
+                                <TextBlock Text="扫描发现（非索引写入量）" Style="{StaticResource DeckLabelText}" Margin="0,0,0,4" />
                                 <StackPanel Orientation="Horizontal">
                                     <StackPanel Margin="0,0,20,0" MinWidth="56">
                                         <TextBlock Text="FILES" Style="{StaticResource DeckLabelText}" />
@@ -240,6 +241,13 @@
                                         <TextBlock Text="{Binding ScannedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
                                                    Foreground="{StaticResource DeckWarningTextBrush}" AutomationProperties.AutomationId="ScannedTotalBytes" />
                                     </StackPanel>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <TextBlock Text="已写入索引：" Style="{StaticResource DeckLabelText}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding IndexedFileCount, StringFormat='{}{0:N0} 文件'}" Style="{StaticResource DeckMetricValueText}"
+                                               AutomationProperties.AutomationId="IndexedFileCount" Margin="0,0,10,0" />
+                                    <TextBlock Text="{Binding IndexedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
+                                               AutomationProperties.AutomationId="IndexedTotalBytes" />
                                 </StackPanel>
                             </StackPanel>
                         </Border>

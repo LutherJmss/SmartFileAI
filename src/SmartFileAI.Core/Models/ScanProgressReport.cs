@@ -7,5 +7,8 @@ public record ScanProgressReport(
     long TotalScannedSizeBytes,
     string? WarningMessage = null,
     long ReadErrorCount = 0,
-    long ScannedItemsCount = 0
+    long ScannedItemsCount = 0,
+    long IndexedFilesCount = 0,
+    long IndexedDirectoriesCount = 0,
+    long IndexedSizeBytes = 0
 );

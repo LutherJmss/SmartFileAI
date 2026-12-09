@@ -82,6 +82,9 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.Equal(ScanState.PartiallyCompleted, vm.ScanState);
         Assert.Equal(1, vm.ScanReadErrorCount);
         Assert.Equal(1, vm.ScannedFileCount);
+        Assert.Equal(1, vm.IndexedFileCount);
+        Assert.Equal(new FileInfo(filePath).Length, vm.ScannedTotalBytes);
+        Assert.Equal(new FileInfo(filePath).Length, vm.IndexedTotalBytes);
         Assert.Contains("部分完成", vm.StatusMessage);
         Assert.Contains("1 项读取错误", vm.StatusMessage);
         Assert.Contains("可点击“开始扫描”重试", vm.StatusMessage);
@@ -123,6 +126,10 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.Contains("索引写入失败", vm.StatusMessage);
         Assert.Contains("已写入 1,000 个文件", vm.StatusMessage);
         Assert.Contains("另有 1 项读取错误", vm.StatusMessage);
+        Assert.Equal(1001, vm.ScannedFileCount);
+        Assert.Equal(1000, vm.IndexedFileCount);
+        Assert.Equal(1001 * 12, vm.ScannedTotalBytes);
+        Assert.Equal(1000 * 12, vm.IndexedTotalBytes);
         Assert.DoesNotContain("部分完成", vm.StatusMessage);
         Assert.Equal(1000, (await backing.GetFilesByDirectoryAsync(target)).Count());
 
@@ -132,6 +139,63 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.NotNull(history.EndTime);
         Assert.Equal(1000, history.FileCount);
         Assert.Equal(12000, history.TotalSizeBytes);
+    }
+
+    [Fact]
+    public async Task FullBatchWriteFailure_PreservesPriorScannerReadWarnings()
+    {
+        string target = MakeDirectory("batch-write-failure");
+        var files = CreateSyntheticFiles(target, 2000);
+        using var backing = new FileRepository(_dbPath);
+        var repository = new FailTailWriteRepository(backing, successfulBatchesBeforeFailure: 1);
+        var vm = CreateViewModel(new WarningBeforeItemsScanner(files, readErrorCount: 2), repository, target);
+        await vm.LastViewOperationTask;
+
+        await vm.StartScanAsync();
+
+        Assert.Equal(ScanState.Failed, vm.ScanState);
+        Assert.Equal(2, vm.ScanReadErrorCount);
+        Assert.Contains("另有 2 项读取错误", vm.StatusMessage);
+        Assert.Equal(2000, vm.ScannedFileCount);
+        Assert.Equal(1000, vm.IndexedFileCount);
+        Assert.Contains("本次扫描发现", vm.ScanMetricsLabel);
+        Assert.Contains("实际遍历目录（含根目录）", vm.ScanMetricsLabel);
+        Assert.Equal(1000, (await backing.GetFilesByDirectoryAsync(target)).Count());
+        Assert.Equal(1000, vm.IndexedFileCount);
+        Assert.Equal(2000 * 12, vm.ScannedTotalBytes);
+        Assert.Equal(1000 * 12, vm.IndexedTotalBytes);
+        await using var context = new SmartFileAIDbContext(_dbPath);
+        var history = Assert.Single(context.ScanHistories.AsEnumerable());
+        Assert.False(history.IsCompleted);
+        Assert.Equal(1000, history.FileCount);
+        Assert.Equal(1000 * 12, history.TotalSizeBytes);
+    }
+
+    [Fact]
+    public async Task CancellationDuringNthAtomicWriteBatch_RecordsOnlyCommittedBatches()
+    {
+        string target = MakeDirectory("cancel-during-batch");
+        var files = CreateSyntheticFiles(target, 2001);
+        using var backing = new FileRepository(_dbPath);
+        var repository = new CancelSecondBatchRepository(backing);
+        var vm = CreateViewModel(new YieldManyScanner(files), repository, target);
+        await vm.LastViewOperationTask;
+
+        Task scan = vm.StartScanAsync();
+        await repository.SecondBatchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.CancelScan();
+        await scan.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(ScanState.Cancelled, vm.ScanState);
+        Assert.Contains("已取消", vm.StatusMessage);
+        Assert.Equal(1000, vm.IndexedFileCount);
+        Assert.Equal(1000 * 12, vm.IndexedTotalBytes);
+        Assert.Equal(1000, (await backing.GetFilesByDirectoryAsync(target)).Count());
+        await using var context = new SmartFileAIDbContext(_dbPath);
+        var history = Assert.Single(context.ScanHistories.AsEnumerable());
+        Assert.False(history.IsCompleted);
+        Assert.Equal(1000, history.FileCount);
+        Assert.Equal(1000 * 12, history.TotalSizeBytes);
     }
 
     [Fact]
@@ -147,6 +211,8 @@ public sealed class MainViewModelScanTests : IDisposable
         await populatedVm.StartScanAsync();
         Assert.Equal(ScanState.Completed, populatedVm.ScanState);
         Assert.Equal(1, populatedVm.ScannedFileCount);
+        Assert.Equal(1, populatedVm.IndexedFileCount);
+        Assert.Equal(populatedVm.ScannedTotalBytes, populatedVm.IndexedTotalBytes);
 
         var emptyVm = CreateViewModel(new NormalScanner(), repository, empty);
         await emptyVm.LastViewOperationTask;
@@ -314,6 +380,19 @@ public sealed class MainViewModelScanTests : IDisposable
             dir => dir.EnumerateFiles(),
             entry => entry.Attributes);
 
+    private static List<FileItem> CreateSyntheticFiles(string target, int count)
+        => Enumerable.Range(0, count).Select(index => new FileItem
+        {
+            Name = $"item-{index:D5}.txt",
+            FullPath = Path.Combine(target, $"item-{index:D5}.txt"),
+            ParentPath = target,
+            IsDirectory = false,
+            Size = 12,
+            Extension = ".txt",
+            CreatedTime = DateTime.UtcNow,
+            ModifiedTime = DateTime.UtcNow
+        }).ToList();
+
     private static FileItem DirectoryItem(string parent, string name, FileAttributes attributes) => new()
     {
         Name = name,
@@ -330,6 +409,75 @@ public sealed class MainViewModelScanTests : IDisposable
         {
             SelectedNode = new DirectoryNodeViewModel(Path.GetFileName(target), target, false)
         };
+
+    private sealed class YieldManyScanner(IReadOnlyList<FileItem> items) : IFileScanner
+    {
+        public async IAsyncEnumerable<FileItem> ScanDirectoryAsync(string rootPath,
+            IProgress<ScanProgressReport>? progress = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            progress?.Report(new ScanProgressReport(rootPath, 0, 1, 0));
+            foreach (var item in items)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return item;
+            }
+            await Task.CompletedTask;
+        }
+    }
+
+    private sealed class WarningBeforeItemsScanner(IReadOnlyList<FileItem> items, long readErrorCount) : IFileScanner
+    {
+        public async IAsyncEnumerable<FileItem> ScanDirectoryAsync(string rootPath,
+            IProgress<ScanProgressReport>? progress = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            progress?.Report(new ScanProgressReport(rootPath, 0, 1, 0,
+                $"扫描不完整：已遇到 {readErrorCount} 项读取错误。", readErrorCount, 0));
+            foreach (var item in items)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return item;
+            }
+            await Task.Yield();
+            throw new IncompleteScanException($"扫描不完整：遇到 {readErrorCount} 项读取错误。",
+                new UnauthorizedAccessException("synthetic unreadable branch"), readErrorCount,
+                items.Count, items.Count, 1, items.Sum(item => item.Size));
+        }
+    }
+
+    private sealed class CancelSecondBatchRepository(IFileRepository inner) : IFileRepository
+    {
+        private int _batchCount;
+        public TaskCompletionSource SecondBatchStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task BulkInsertOrUpdateAsync(IEnumerable<FileItem> items, CancellationToken cancellationToken = default)
+            => inner.BulkInsertOrUpdateAsync(items, cancellationToken);
+        public async Task<ScanBatchWriteResult> BulkInsertOrUpdateScanBatchAsync(IReadOnlyList<FileItem> items,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _batchCount) == 2)
+            {
+                SecondBatchStarted.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            return await inner.BulkInsertOrUpdateScanBatchAsync(items, cancellationToken);
+        }
+        public Task<IEnumerable<FileItem>> SearchFilesAsync(string keyword, string? extension = null, int limit = 500)
+            => inner.SearchFilesAsync(keyword, extension, limit);
+        public Task<IEnumerable<FileItem>> GetFilesByDirectoryAsync(string directoryPath)
+            => inner.GetFilesByDirectoryAsync(directoryPath);
+        public Task DeleteFileRecordAsync(string fullPath) => inner.DeleteFileRecordAsync(fullPath);
+        public Task LogOperationAsync(OperationLog log) => inner.LogOperationAsync(log);
+        public Task<int> RecordScanStartAsync(string drive) => inner.RecordScanStartAsync(drive);
+        public Task CompleteScanAsync(int scanId, long fileCount, long totalSize)
+            => inner.CompleteScanAsync(scanId, fileCount, totalSize);
+        public Task FinishIncompleteScanAsync(int scanId, long fileCount, long totalSize)
+            => inner.FinishIncompleteScanAsync(scanId, fileCount, totalSize);
+        public Task<ScanSnapshotInfo?> GetLatestCompletedScanAsync(string scopePath,
+            CancellationToken cancellationToken = default)
+            => inner.GetLatestCompletedScanAsync(scopePath, cancellationToken);
+    }
 
     private sealed class YieldManyThenIncompleteScanner(IReadOnlyList<FileItem> items) : IFileScanner
     {
@@ -357,6 +505,13 @@ public sealed class MainViewModelScanTests : IDisposable
             if (_successfulBatches++ >= successfulBatchesBeforeFailure)
                 throw new IOException("synthetic SQLite write failure");
             await inner.BulkInsertOrUpdateAsync(items, cancellationToken);
+        }
+        public async Task<ScanBatchWriteResult> BulkInsertOrUpdateScanBatchAsync(IReadOnlyList<FileItem> items,
+            CancellationToken cancellationToken = default)
+        {
+            if (_successfulBatches++ >= successfulBatchesBeforeFailure)
+                throw new IOException("synthetic SQLite write failure");
+            return await inner.BulkInsertOrUpdateScanBatchAsync(items, cancellationToken);
         }
         public Task<IEnumerable<FileItem>> SearchFilesAsync(string keyword, string? extension = null, int limit = 500)
             => inner.SearchFilesAsync(keyword, extension, limit);

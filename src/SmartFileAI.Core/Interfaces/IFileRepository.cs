@@ -7,6 +7,9 @@ namespace SmartFileAI.Core.Interfaces;
 public interface IFileRepository
 {
     Task BulkInsertOrUpdateAsync(IEnumerable<FileItem> items, CancellationToken cancellationToken = default);
+    Task<ScanBatchWriteResult> BulkInsertOrUpdateScanBatchAsync(IReadOnlyList<FileItem> items,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not expose atomic scan-batch outcomes.");
     Task<IEnumerable<FileItem>> SearchFilesAsync(string keyword, string? extension = null, int limit = 500);
 
     // Backward-compatible scoped-search overload. Existing test doubles and callers that only
