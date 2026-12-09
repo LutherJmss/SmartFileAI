@@ -26,6 +26,8 @@ public interface IFileRepository
     Task LogOperationAsync(OperationLog log);
     Task<int> RecordScanStartAsync(string drive);
     Task CompleteScanAsync(int scanId, long fileCount, long totalSize);
+    Task FinishIncompleteScanAsync(int scanId, long fileCount, long totalSize)
+        => Task.CompletedTask;
 
     /// <summary>
     /// Returns the most recent completed scan covering <paramref name="scopePath"/> (exact or ancestor), or null if none.

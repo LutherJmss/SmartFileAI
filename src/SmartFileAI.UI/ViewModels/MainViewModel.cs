@@ -19,7 +19,7 @@ namespace SmartFileAI.UI.ViewModels;
 public sealed record SortOption(FileSortMode Mode, string DisplayName);
 
 /// <summary>Presentation-only phase of the most recent scan (R5). It does not gate any command.</summary>
-public enum ScanState { Idle, Scanning, Completed, Cancelled, Failed }
+public enum ScanState { Idle, Scanning, Completed, PartiallyCompleted, Cancelled, Failed }
 
 public partial class MainViewModel : ObservableObject
 {
@@ -55,17 +55,27 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ScopeDisplayPath), nameof(HasScopePath), nameof(ScopeHint))]
     private string? _lastScanTarget;
-    /// <summary>True once the latest scan reported any skipped/unreadable item.</summary>
-    [ObservableProperty] private bool _scanHadWarnings;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ScopeHint))]
+    private long _scanReadErrorCount;
+    [ObservableProperty] private long _scannedItemCount;
+    [ObservableProperty] private string _scanMetricsLabel = "本次扫描 · 尚无结果";
+    [ObservableProperty] private string _indexFreshnessText = "上次完整扫描：请先选择范围";
+    public string FileListSourceHint => string.IsNullOrWhiteSpace(SearchKeyword)
+        ? "目录视图显示已索引项目；若无索引记录则回退直接读取目录，旧索引记录可能保留。"
+        : "搜索结果来自本地索引；索引可能包含此前扫描时保留的记录。";
     /// <summary>R6.2: human-readable freshness of the latest completed scan covering the selected scope.</summary>
-    [ObservableProperty] private string _indexFreshnessText = string.Empty;
     /// <summary>R6.2: true when the selected scope has never completed a scan or its index is older than 24h.</summary>
     [ObservableProperty] private bool _isIndexStale;
-    [ObservableProperty] private string _statusMessage = "就绪";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ScopeHint))]
+    private string _statusMessage = "就绪";
     [ObservableProperty] private long _scannedFileCount;
     [ObservableProperty] private long _scannedDirCount;
     [ObservableProperty] private long _scannedTotalBytes;
-    [ObservableProperty] private string _searchKeyword = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FileListSourceHint))]
+    private string _searchKeyword = string.Empty;
     [ObservableProperty] private FileSortMode _selectedSortMode = FileSortMode.NameAscending;
 
     public IReadOnlyList<SortOption> SortOptions { get; } = new[]
@@ -112,8 +122,9 @@ public partial class MainViewModel : ObservableObject
     {
         ScanState.Scanning => "扫描中",
         ScanState.Completed => "扫描完成",
+        ScanState.PartiallyCompleted => "部分完成",
         ScanState.Cancelled => "已取消",
-        ScanState.Failed => "未完成",
+        ScanState.Failed => "扫描失败",
         _ => "就绪"
     };
 
@@ -162,7 +173,7 @@ public partial class MainViewModel : ObservableObject
 
         if (!IsUsableDirectoryNode(value))
         {
-            IndexFreshnessText = string.Empty;
+            IndexFreshnessText = "上次完整扫描：尚无记录";
             IsIndexStale = false;
             IsViewLoading = false;
             if (string.IsNullOrWhiteSpace(SearchKeyword))
@@ -200,8 +211,8 @@ public partial class MainViewModel : ObservableObject
             if (freshnessVersion == Volatile.Read(ref _freshnessVersion)
                 && string.Equals(SelectedNode?.FullPath, scopePath, StringComparison.OrdinalIgnoreCase))
             {
-                IndexFreshnessText = "无法读取索引更新时间";
-                IsIndexStale = true;
+                IndexFreshnessText = "上次完整扫描：更新时间暂不可用";
+                    IsIndexStale = true;
             }
         }
     }
@@ -458,45 +469,85 @@ public partial class MainViewModel : ObservableObject
         _scanCts = new CancellationTokenSource();
         var token = _scanCts.Token;
         LastScanTarget = targetPath;
-        ScanHadWarnings = false;
+        ScanReadErrorCount = 0;
+        ScannedItemCount = 0;
         IsScanning = true;
         ScanState = ScanState.Scanning;
         ScannedFileCount = ScannedDirCount = ScannedTotalBytes = 0;
+        ScanMetricsLabel = $"本次扫描 · {targetPath}";
         StatusMessage = $"正在扫描: {targetPath}";
         int? scanHistoryId = null;
-
-        var progress = new Progress<ScanProgressReport>(report =>
+        int progressOpen = 1;
+        var progress = new ScanProgressReporter(report =>
         {
-            ScannedFileCount = report.ScannedFilesCount;
-            ScannedDirCount = report.ScannedDirectoriesCount;
-            ScannedTotalBytes = report.TotalScannedSizeBytes;
-            if (report.WarningMessage is not null) ScanHadWarnings = true;
-            StatusMessage = report.WarningMessage is null ? $"扫描中: {report.CurrentDirectory}" : $"跳过: {report.WarningMessage}";
-        });
+            if (Volatile.Read(ref progressOpen) == 1) ApplyScanReport(report);
+        }, SynchronizationContext.Current);
+        ScanExecutionResult? execution = null;
+        string? terminalStatus = null;
 
         try
         {
             scanHistoryId = await _repository.RecordScanStartAsync(targetPath);
-            await Task.Run(async () =>
+            execution = await Task.Run(() => ScanAndPersistAsync(targetPath, progress, token), CancellationToken.None);
+            Interlocked.Exchange(ref progressOpen, 0);
+            var report = execution.Report;
+            ApplyScanReport(report);
+
+            if (execution.Error is null)
             {
-                var buffer = new List<FileItem>(1000);
-                await foreach (var item in _scanner.ScanDirectoryAsync(targetPath, progress, token))
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: true, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                ScanState = ScanState.Completed;
+                StatusMessage = $"扫描完成：已扫描 {report.ScannedFilesCount:N0} 个文件";
+                if (IsUsableDirectoryNode(SelectedNode))
                 {
-                    buffer.Add(item);
-                    if (buffer.Count >= 1000)
-                    {
-                        await _repository.BulkInsertOrUpdateAsync(buffer, token);
-                        buffer.Clear();
-                    }
+                    long freshnessVersion = Interlocked.Increment(ref _freshnessVersion);
+                    if (string.IsNullOrWhiteSpace(SearchKeyword))
+                        await LoadFilesForDirectoryAsync(SelectedNode!.FullPath);
+                    else
+                        await SearchAsync();
+                    await RefreshIndexFreshnessAsync(SelectedNode!.FullPath, freshnessVersion);
                 }
-                if (buffer.Count > 0) await _repository.BulkInsertOrUpdateAsync(buffer, token);
-            }, token);
-
-            if (scanHistoryId.HasValue)
-                await _repository.CompleteScanAsync(scanHistoryId.Value, ScannedFileCount, ScannedTotalBytes);
-
-            ScanState = ScanState.Completed;
-            StatusMessage = $"扫描完成: 索引 {ScannedFileCount:N0} 个文件";
+                StatusMessage = $"扫描完成：已扫描 {report.ScannedFilesCount:N0} 个文件";
+            }
+            else if (execution.Error is IncompleteScanException incomplete)
+            {
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                if (incomplete.ScannedItemsCount > 0)
+                {
+                    ScanState = ScanState.PartiallyCompleted;
+                    StatusMessage = $"部分完成：已扫描可访问内容，遇到 {incomplete.ReadErrorCount:N0} 项读取错误。可点击“开始扫描”重试。";
+                }
+                else
+                {
+                    ScanState = ScanState.Failed;
+                    StatusMessage = $"扫描失败：没有可用结果，遇到 {incomplete.ReadErrorCount:N0} 项读取错误。请确认范围可访问后重试。";
+                }
+            }
+            else if (execution.Error is OperationCanceledException)
+            {
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                ScanState = ScanState.Cancelled;
+                StatusMessage = "扫描已取消；计数仅代表取消前已扫描内容，列表可能含部分本次结果。可再次扫描重试。";
+            }
+            else
+            {
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, report.ScannedFilesCount, report.TotalScannedSizeBytes);
+                ScanState = ScanState.Failed;
+                StatusMessage = $"扫描失败：{execution.Error.Message}";
+            }
+            terminalStatus = StatusMessage;
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Exchange(ref progressOpen, 0);
+            terminalStatus = $"扫描失败：{ex.Message}";
+            ScanState = ScanState.Failed;
+            StatusMessage = terminalStatus;
+            await TryFinishScanHistoryAsync(scanHistoryId, ScannedFileCount, ScannedTotalBytes);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref progressOpen, 0);
             if (IsUsableDirectoryNode(SelectedNode))
             {
                 long freshnessVersion = Interlocked.Increment(ref _freshnessVersion);
@@ -506,22 +557,130 @@ public partial class MainViewModel : ObservableObject
                     await SearchAsync();
                 await RefreshIndexFreshnessAsync(SelectedNode!.FullPath, freshnessVersion);
             }
-        }
-        catch (OperationCanceledException)
-        {
-            ScanState = ScanState.Cancelled;
-            StatusMessage = "扫描已取消";
-        }
-        catch (Exception ex)
-        {
-            ScanState = ScanState.Failed;
-            StatusMessage = $"扫描失败: {ex.Message}";
-        }
-        finally
-        {
+            StatusMessage = terminalStatus ?? StatusMessage;
             IsScanning = false;
             _scanCts?.Dispose();
             _scanCts = null;
+        }
+    }
+
+    private async Task<ScanExecutionResult> ScanAndPersistAsync(string targetPath, IProgress<ScanProgressReport> uiProgress,
+        CancellationToken cancellationToken)
+    {
+        var capture = new ScanProgressCapture(uiProgress);
+        var buffer = new List<FileItem>(1000);
+        Exception? scanError = null;
+        long yieldedItems = 0;
+        long yieldedFiles = 0;
+        long yieldedDirectories = 0;
+        long yieldedBytes = 0;
+        try
+        {
+            await foreach (var item in _scanner.ScanDirectoryAsync(targetPath, capture, cancellationToken))
+            {
+                yieldedItems++;
+                if (!item.IsDirectory)
+                {
+                    yieldedFiles++;
+                    yieldedBytes += item.Size;
+                }
+                else
+                    yieldedDirectories++;
+                buffer.Add(item);
+                if (buffer.Count >= 1000)
+                {
+                    await _repository.BulkInsertOrUpdateAsync(buffer, cancellationToken);
+                    buffer.Clear();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            scanError = ex;
+        }
+
+        if (buffer.Count > 0)
+        {
+            try
+            {
+                await _repository.BulkInsertOrUpdateAsync(buffer, CancellationToken.None);
+                buffer.Clear();
+            }
+            catch (Exception persistenceError)
+            {
+                scanError ??= persistenceError;
+            }
+        }
+
+        var finalReport = scanError switch
+        {
+            IncompleteScanException incomplete => new ScanProgressReport(targetPath, incomplete.ScannedFilesCount,
+                incomplete.ScannedDirectoriesCount, incomplete.TotalScannedSizeBytes, incomplete.Message,
+                incomplete.ReadErrorCount, incomplete.ScannedItemsCount),
+            ScanCancelledException cancelled => new ScanProgressReport(targetPath, cancelled.ScannedFilesCount,
+                cancelled.ScannedDirectoriesCount, cancelled.TotalScannedSizeBytes, null,
+                cancelled.ReadErrorCount, cancelled.ScannedItemsCount),
+            _ => capture.LatestReport with
+            {
+                ScannedFilesCount = yieldedFiles,
+                ScannedDirectoriesCount = Math.Max(capture.LatestReport.ScannedDirectoriesCount, yieldedDirectories),
+                TotalScannedSizeBytes = yieldedBytes,
+                ScannedItemsCount = yieldedItems
+            }
+        };
+        return new ScanExecutionResult(finalReport, scanError);
+    }
+
+    private async Task FinishScanHistoryAsync(int? scanHistoryId, bool isCompleted, long fileCount, long totalSize)
+    {
+        if (!scanHistoryId.HasValue) return;
+        if (isCompleted)
+            await _repository.CompleteScanAsync(scanHistoryId.Value, fileCount, totalSize);
+        else
+            await _repository.FinishIncompleteScanAsync(scanHistoryId.Value, fileCount, totalSize);
+    }
+
+    private async Task TryFinishScanHistoryAsync(int? scanHistoryId, long fileCount, long totalSize)
+    {
+        try { await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, fileCount, totalSize); }
+        catch { }
+    }
+
+    private void ApplyScanReport(ScanProgressReport report)
+    {
+        ScannedFileCount = report.ScannedFilesCount;
+        ScannedDirCount = report.ScannedDirectoriesCount;
+        ScannedTotalBytes = report.TotalScannedSizeBytes;
+        ScannedItemCount = report.ScannedItemsCount;
+        ScanReadErrorCount = report.ReadErrorCount;
+    }
+
+    private sealed record ScanExecutionResult(ScanProgressReport Report, Exception? Error);
+
+    private sealed class ScanProgressCapture(IProgress<ScanProgressReport> target) : IProgress<ScanProgressReport>
+    {
+        public ScanProgressReport LatestReport { get; private set; } = new(string.Empty, 0, 0, 0);
+
+        public void Report(ScanProgressReport value)
+        {
+            LatestReport = value;
+            target.Report(value);
+        }
+    }
+
+    private sealed class ScanProgressReporter(Action<ScanProgressReport> callback, SynchronizationContext? context)
+        : IProgress<ScanProgressReport>
+    {
+        public void Report(ScanProgressReport value)
+        {
+            if (context is null || ReferenceEquals(SynchronizationContext.Current, context))
+                callback(value);
+            else
+                context.Post(static state =>
+                {
+                    var (action, report) = ((Action<ScanProgressReport>, ScanProgressReport))state!;
+                    action(report);
+                }, (callback, value));
         }
     }
 

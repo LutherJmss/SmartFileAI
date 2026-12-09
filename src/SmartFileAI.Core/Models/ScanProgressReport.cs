@@ -5,5 +5,7 @@ public record ScanProgressReport(
     long ScannedFilesCount,
     long ScannedDirectoriesCount,
     long TotalScannedSizeBytes,
-    string? WarningMessage = null
+    string? WarningMessage = null,
+    long ReadErrorCount = 0,
+    long ScannedItemsCount = 0
 );

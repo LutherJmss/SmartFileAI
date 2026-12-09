@@ -327,6 +327,27 @@ WHERE FullPath = {normalized} COLLATE NOCASE
         }
     }
 
+    public async Task FinishIncompleteScanAsync(int scanId, long fileCount, long totalSize)
+    {
+        ThrowIfDisposed();
+        await _writeGate.WaitAsync();
+        try
+        {
+            await using var context = CreateContext();
+            var history = await context.ScanHistories.FindAsync(scanId);
+            if (history is null) return;
+            history.EndTime = DateTime.UtcNow;
+            history.FileCount = fileCount;
+            history.TotalSizeBytes = totalSize;
+            history.IsCompleted = false;
+            await context.SaveChangesAsync();
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
     public async Task<ScanSnapshotInfo?> GetLatestCompletedScanAsync(string scopePath, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();

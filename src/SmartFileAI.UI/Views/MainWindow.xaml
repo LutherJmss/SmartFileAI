@@ -100,6 +100,11 @@
                                             <Setter Property="BorderBrush" Value="{StaticResource DeckSuccessBorderBrush}" />
                                             <Setter Property="TextElement.Foreground" Value="{StaticResource DeckSuccessTextBrush}" />
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding ScanState}" Value="PartiallyCompleted">
+                                            <Setter Property="Background" Value="{StaticResource DeckWarningBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckWarningBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckWarningTextBrush}" />
+                                        </DataTrigger>
                                         <DataTrigger Binding="{Binding ScanState}" Value="Failed">
                                             <Setter Property="Background" Value="{StaticResource DeckWarningBgBrush}" />
                                             <Setter Property="BorderBrush" Value="{StaticResource DeckWarningBorderBrush}" />
@@ -115,18 +120,13 @@
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding ScanState}" Value="Scanning"><Setter Property="Text" Value="扫描中" /></DataTrigger>
                                             <DataTrigger Binding="{Binding ScanState}" Value="Completed"><Setter Property="Text" Value="扫描完成" /></DataTrigger>
+                                            <DataTrigger Binding="{Binding ScanState}" Value="PartiallyCompleted"><Setter Property="Text" Value="部分完成" /></DataTrigger>
                                             <DataTrigger Binding="{Binding ScanState}" Value="Cancelled"><Setter Property="Text" Value="已取消" /></DataTrigger>
-                                            <DataTrigger Binding="{Binding ScanState}" Value="Failed"><Setter Property="Text" Value="未完成" /></DataTrigger>
+                                            <DataTrigger Binding="{Binding ScanState}" Value="Failed"><Setter Property="Text" Value="扫描失败" /></DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                        </Border>
-                        <Border Style="{StaticResource DeckBadge}" Background="{StaticResource DeckWarningBgBrush}"
-                                BorderBrush="{StaticResource DeckWarningBorderBrush}" TextElement.Foreground="{StaticResource DeckWarningTextBrush}"
-                                Visibility="{Binding ScanHadWarnings, Converter={StaticResource BoolToVisConverter}}"
-                                ToolTip="扫描时有无法读取的项目被跳过；结果不完整，详情见下方状态。" Margin="0,0,6,0">
-                            <TextBlock Text="有跳过项" />
                         </Border>
                         <Border Visibility="{Binding IndexFreshnessText, Converter={StaticResource NullToVisConverter}}">
                             <Border.Style>
@@ -160,23 +160,20 @@
                     </Grid>
 
                     <!-- 范围引导 + 实时状态 -->
-                    <TextBlock Grid.Row="2" Text="{Binding ScopeHint}" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}"
-                               TextWrapping="Wrap" Margin="0,0,20,6" />
+                        <TextBlock Grid.Row="2" Text="{Binding ScopeHint}" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}"
+                                   TextWrapping="Wrap" Margin="0,0,20,6" />
+
 
                     <StackPanel Grid.Row="3" Margin="0,2,20,0">
+
                         <ProgressBar IsIndeterminate="{Binding IsScanning}" Margin="0,0,0,6"
                                      Visibility="{Binding IsScanning, Converter={StaticResource BoolToVisConverter}}"
                                      AutomationProperties.Name="扫描进度" />
-                        <TextBlock Text="{Binding StatusMessage}" FontSize="12" TextTrimming="CharacterEllipsis"
-                                   ToolTip="{Binding StatusMessage}" AutomationProperties.AutomationId="StatusMessage">
+                        <TextBlock Text="{Binding StatusMessage}" FontSize="12" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="StatusMessage">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="{StaticResource CyanBrush}" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding ScanHadWarnings}" Value="True">
-                                            <Setter Property="Foreground" Value="{StaticResource DeckWarningTextBrush}" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
@@ -206,23 +203,28 @@
                         <!-- 遥测数据卡 -->
                         <Border Background="{StaticResource DeckSurfaceBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
                                 BorderThickness="1" CornerRadius="4" Padding="14,8">
-                            <StackPanel Orientation="Horizontal">
-                                <StackPanel Margin="0,0,20,0" MinWidth="56">
-                                    <TextBlock Text="FILES" Style="{StaticResource DeckLabelText}" />
-                                    <TextBlock Text="{Binding ScannedFileCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
-                                               Foreground="{StaticResource DeckSuccessTextBrush}" AutomationProperties.AutomationId="ScannedFileCount" />
-                                </StackPanel>
-                                <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
-                                <StackPanel Margin="0,0,20,0" MinWidth="56">
-                                    <TextBlock Text="DIRS" Style="{StaticResource DeckLabelText}" />
-                                    <TextBlock Text="{Binding ScannedDirCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
-                                               Foreground="{StaticResource CyanBrush}" AutomationProperties.AutomationId="ScannedDirCount" />
-                                </StackPanel>
-                                <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
-                                <StackPanel MinWidth="72">
-                                    <TextBlock Text="SIZE" Style="{StaticResource DeckLabelText}" />
-                                    <TextBlock Text="{Binding ScannedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
-                                               Foreground="{StaticResource DeckWarningTextBrush}" AutomationProperties.AutomationId="ScannedTotalBytes" />
+                            <StackPanel>
+                                <TextBlock Text="{Binding ScanMetricsLabel}" Style="{StaticResource DeckLabelText}"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding ScanMetricsLabel}"
+                                           AutomationProperties.AutomationId="ScanMetricsSource" Margin="0,0,0,6" />
+                                <StackPanel Orientation="Horizontal">
+                                    <StackPanel Margin="0,0,20,0" MinWidth="56">
+                                        <TextBlock Text="FILES" Style="{StaticResource DeckLabelText}" />
+                                        <TextBlock Text="{Binding ScannedFileCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
+                                                   Foreground="{StaticResource DeckSuccessTextBrush}" AutomationProperties.AutomationId="ScannedFileCount" />
+                                    </StackPanel>
+                                    <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
+                                    <StackPanel Margin="0,0,20,0" MinWidth="56">
+                                        <TextBlock Text="DIRS" Style="{StaticResource DeckLabelText}" />
+                                        <TextBlock Text="{Binding ScannedDirCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
+                                                   Foreground="{StaticResource CyanBrush}" AutomationProperties.AutomationId="ScannedDirCount" />
+                                    </StackPanel>
+                                    <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
+                                    <StackPanel MinWidth="72">
+                                        <TextBlock Text="SIZE" Style="{StaticResource DeckLabelText}" />
+                                        <TextBlock Text="{Binding ScannedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
+                                                   Foreground="{StaticResource DeckWarningTextBrush}" AutomationProperties.AutomationId="ScannedTotalBytes" />
+                                    </StackPanel>
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -326,8 +328,9 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <DockPanel Margin="0,0,0,8">
+                        <DockPanel Margin="0,0,0,4">
                             <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource MonoFont}" FontSize="12"
                                        Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center"
                                        Text="{Binding CurrentFiles.Count, StringFormat='{}{0:N0} ITEMS'}" />
@@ -336,7 +339,11 @@
                                 <TextBlock Text="文件列表与检索" Style="{StaticResource StepText}" />
                             </StackPanel>
                         </DockPanel>
-                        <Grid Grid.Row="1">
+                        <TextBlock Grid.Row="1" Text="{Binding FileListSourceHint}" FontSize="10.5"
+                                   Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding FileListSourceHint}" AutomationProperties.AutomationId="FileListSourceHint"
+                                   Margin="0,0,0,6" />
+                        <Grid Grid.Row="2">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" MinWidth="120" />
                                 <ColumnDefinition Width="Auto" />

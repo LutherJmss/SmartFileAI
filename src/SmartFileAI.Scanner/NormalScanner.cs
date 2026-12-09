@@ -56,24 +56,64 @@ public sealed class NormalScanner : IFileScanner
 
         stack.Push(normalizedRoot);
 
+        long scannedItems = 0;
         long scannedFiles = 0;
         long scannedDirs = 0;
         long totalSize = 0;
         long warningCount = 0;
         Exception? firstFailure = null;
+        string lastScannedDirectory = normalizedRoot;
         DateTime lastReport = DateTime.UtcNow;
+        ScanProgressReport? lastReported = null;
+
+        void ReportCurrentProgress(string path, bool force = false)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (!force && (now - lastReport).TotalMilliseconds < ProgressReportIntervalMs) return;
+            var report = new ScanProgressReport(path, scannedFiles, scannedDirs, totalSize,
+                warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 项读取错误。", warningCount, scannedItems);
+            if (lastReported is not null
+                && report.ScannedFilesCount == lastReported.ScannedFilesCount
+                && report.ScannedDirectoriesCount == lastReported.ScannedDirectoriesCount
+                && report.TotalScannedSizeBytes == lastReported.TotalScannedSizeBytes
+                && report.ReadErrorCount == lastReported.ReadErrorCount
+                && report.ScannedItemsCount == lastReported.ScannedItemsCount)
+                return;
+            lastReport = now;
+            lastReported = report;
+            progress?.Report(report);
+        }
 
         void Warn(string path, Exception failure)
         {
             warningCount++;
             firstFailure ??= failure;
-            ReportWarning(progress, path, scannedFiles, scannedDirs, totalSize,
-                $"{failure.GetType().Name}: {failure.Message}（扫描不完整）");
+            lastScannedDirectory = path;
+            var report = new ScanProgressReport(path, scannedFiles, scannedDirs, totalSize,
+                $"{failure.GetType().Name}: {failure.Message}（扫描不完整）", warningCount, scannedItems);
+            lastReport = DateTime.UtcNow;
+            lastReported = report;
+            progress?.Report(report);
+        }
+
+        void ReportTerminalProgress() => ReportCurrentProgress(lastScannedDirectory, force: true);
+
+        void CheckCancellation()
+        {
+            if (!cancellationToken.IsCancellationRequested) return;
+            bool latestReportHasCurrentCounters = lastReported is not null
+                && lastReported.ScannedFilesCount == scannedFiles
+                && lastReported.ScannedDirectoriesCount == scannedDirs
+                && lastReported.TotalScannedSizeBytes == totalSize
+                && lastReported.ReadErrorCount == warningCount
+                && lastReported.ScannedItemsCount == scannedItems;
+            if (!latestReportHasCurrentCounters) ReportTerminalProgress();
+            throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount);
         }
 
         while (stack.Count > 0)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            CheckCancellation();
 
             string currentDir = stack.Pop();
             DirectoryInfo dirInfo;
@@ -91,11 +131,16 @@ public sealed class NormalScanner : IFileScanner
                 Warn(currentDir, ex);
                 continue;
             }
+            catch
+            {
+                ReportTerminalProgress();
+                throw;
+            }
 
             foreach (var subDir in EnumerateSafely(() => _enumerateDirectories(dirInfo),
-                ex => Warn(currentDir, ex), cancellationToken))
+                ex => Warn(currentDir, ex), ReportTerminalProgress, () => CheckCancellation(), cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                CheckCancellation();
                 if (QuarantinePaths.IsQuarantineDirectoryName(subDir.Name)) continue;
                 FileAttributes attributes;
                 FileItem item;
@@ -120,9 +165,14 @@ public sealed class NormalScanner : IFileScanner
                     Warn(subDir.FullName, ex);
                     continue; // Unknown attributes cannot authorize traversal of this branch.
                 }
+                catch
+                {
+                    ReportTerminalProgress();
+                    throw;
+                }
 
-                cancellationToken.ThrowIfCancellationRequested();
-
+                CheckCancellation();
+                scannedItems++;
                 yield return item;
 
                 if ((attributes & FileAttributes.ReparsePoint) == 0)
@@ -130,9 +180,9 @@ public sealed class NormalScanner : IFileScanner
             }
 
             foreach (var fileInfo in EnumerateSafely(() => _enumerateFiles(dirInfo),
-                ex => Warn(currentDir, ex), cancellationToken))
+                ex => Warn(currentDir, ex), ReportTerminalProgress, () => CheckCancellation(), cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                CheckCancellation();
                 FileItem item;
 
                 try
@@ -160,39 +210,42 @@ public sealed class NormalScanner : IFileScanner
                     Warn(fileInfo.FullName, ex);
                     continue;
                 }
+                catch
+                {
+                    ReportTerminalProgress();
+                    throw;
+                }
 
-                cancellationToken.ThrowIfCancellationRequested();
-
+                CheckCancellation();
+                scannedItems++;
                 yield return item;
             }
 
             if ((DateTime.UtcNow - lastReport).TotalMilliseconds > ProgressReportIntervalMs)
             {
-                lastReport = DateTime.UtcNow;
-                progress?.Report(new ScanProgressReport(currentDir, scannedFiles, scannedDirs, totalSize,
-                    warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 项读取错误。"));
+                ReportCurrentProgress(currentDir, force: true);
                 await Task.Yield();
             }
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
+        CheckCancellation();
         if (warningCount > 0)
         {
             string summary = $"扫描不完整：遇到 {warningCount} 项读取错误；可访问内容已尽力扫描，请检查跳过项后重试。";
-            ReportWarning(progress, normalizedRoot, scannedFiles, scannedDirs, totalSize, summary);
-            cancellationToken.ThrowIfCancellationRequested();
-            // The existing UI records scan completion only after normal stream exhaustion.
-            // An incomplete stream must use its error path, never mark ScanHistory completed.
-            throw new IOException(summary, firstFailure);
+            ReportWarning(progress, normalizedRoot, scannedFiles, scannedDirs, totalSize, summary, warningCount, scannedItems);
+            if (cancellationToken.IsCancellationRequested)
+                throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount);
+            throw new IncompleteScanException(summary, firstFailure, warningCount, scannedItems,
+                scannedFiles, scannedDirs, totalSize);
         }
-        progress?.Report(new ScanProgressReport(normalizedRoot, scannedFiles, scannedDirs, totalSize));
+        ReportCurrentProgress(normalizedRoot, force: true);
     }
 
     private static bool IsRecoverableScanFailure(Exception failure)
         => failure is UnauthorizedAccessException or IOException or SecurityException;
 
     private static IEnumerable<T> EnumerateSafely<T>(Func<IEnumerable<T>> enumerate,
-        Action<Exception> reportFailure, CancellationToken cancellationToken)
+        Action<Exception> reportFailure, Action reportTerminal, Action checkCancellation, CancellationToken cancellationToken)
     {
         IEnumerator<T>? iterator = null;
         try
@@ -204,6 +257,11 @@ public sealed class NormalScanner : IFileScanner
         {
             reportFailure(ex);
         }
+        catch
+        {
+            reportTerminal();
+            throw;
+        }
         if (iterator is null) yield break;
 
         // Yield is legal in try/finally; only iterator operations are inside the filtered try/catch.
@@ -211,7 +269,7 @@ public sealed class NormalScanner : IFileScanner
         {
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                checkCancellation();
                 T item;
                 bool hasItem;
                 try
@@ -222,9 +280,15 @@ public sealed class NormalScanner : IFileScanner
                 catch (Exception ex) when (IsRecoverableScanFailure(ex))
                 {
                     reportFailure(ex);
-                    break; // An invalid iterator cannot safely be resumed; other streams/branches can.
+                    break; // An invalid iterator cannot safely be resumed; other branches can continue.
+                }
+                catch
+                {
+                    reportTerminal();
+                    throw;
                 }
                 if (!hasItem) break;
+
                 yield return item;
             }
         }
@@ -232,11 +296,13 @@ public sealed class NormalScanner : IFileScanner
         {
             try { iterator.Dispose(); }
             catch (Exception ex) when (IsRecoverableScanFailure(ex)) { reportFailure(ex); }
+            catch { reportTerminal(); throw; }
         }
     }
 
-    private static void ReportWarning(IProgress<ScanProgressReport>? progress, string path, long files, long dirs, long bytes, string warning)
-        => progress?.Report(new ScanProgressReport(path, files, dirs, bytes, warning));
+    private static void ReportWarning(IProgress<ScanProgressReport>? progress, string path, long files, long dirs, long bytes,
+        string warning, long errorCount, long itemCount)
+        => progress?.Report(new ScanProgressReport(path, files, dirs, bytes, warning, errorCount, itemCount));
 
     private static string NormalizePath(string path) => Path.GetFullPath(path);
 
