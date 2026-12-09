@@ -66,12 +66,21 @@ public sealed class NormalScanner : IFileScanner
         DateTime lastReport = DateTime.UtcNow;
         ScanProgressReport? lastReported = null;
 
+        ScanProgressReport CreateProgressReport(string path)
+            => new(path, scannedFiles, scannedDirs, totalSize,
+                warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 项读取错误。", warningCount, scannedItems);
+
+        void ObserveCurrentProgress(string path)
+        {
+            if (progress is IScanProgressObserver observer)
+                observer.Observe(CreateProgressReport(path));
+        }
+
         void ReportCurrentProgress(string path, bool force = false)
         {
             DateTime now = DateTime.UtcNow;
+            var report = CreateProgressReport(path);
             if (!force && (now - lastReport).TotalMilliseconds < ProgressReportIntervalMs) return;
-            var report = new ScanProgressReport(path, scannedFiles, scannedDirs, totalSize,
-                warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 项读取错误。", warningCount, scannedItems);
             if (lastReported is not null
                 && report.ScannedFilesCount == lastReported.ScannedFilesCount
                 && report.ScannedDirectoriesCount == lastReported.ScannedDirectoriesCount
@@ -116,6 +125,7 @@ public sealed class NormalScanner : IFileScanner
             CheckCancellation();
 
             string currentDir = stack.Pop();
+            lastScannedDirectory = currentDir;
             DirectoryInfo dirInfo;
 
             try
@@ -125,6 +135,7 @@ public sealed class NormalScanner : IFileScanner
                     continue;
 
                 scannedDirs++;
+                ObserveCurrentProgress(currentDir);
             }
             catch (Exception ex) when (IsRecoverableScanFailure(ex))
             {

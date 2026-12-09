@@ -440,7 +440,10 @@ public sealed class NormalScannerTests : IDisposable
         var traversed = new List<string>();
         var scanner = CreateScanner(dir => { traversed.Add(dir.FullName); return dir.EnumerateDirectories(); },
             attributes: entry => entry.FullName == child ? entry.Attributes | FileAttributes.ReparsePoint : entry.Attributes);
-        var results = new List<FileItem>(); await CollectAsync(scanner, results, new List<ScanProgressReport>());
+        var results = new List<FileItem>();
+        var reports = new List<ScanProgressReport>();
+        await CollectAsync(scanner, results, reports);
+        Assert.Equal(1, reports[^1].ScannedDirectoriesCount); // Only the root is traversed; the reparse point is indexed, not followed.
         Assert.Contains(results, item => item.FullPath == child && (item.Attributes & FileAttributes.ReparsePoint) != 0);
         Assert.Contains(results, item => item.FullPath == included);
         Assert.DoesNotContain(results, item => item.FullPath == excluded); Assert.DoesNotContain(child, traversed);

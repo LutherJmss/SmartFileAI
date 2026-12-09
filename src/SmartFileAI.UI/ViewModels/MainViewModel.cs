@@ -33,6 +33,7 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>Most recently launched asynchronous view load/search task (for deterministic testing).</summary>
     internal Task LastViewOperationTask { get; private set; } = Task.CompletedTask;
+    internal Task LastFreshnessOperationTask { get; private set; } = Task.CompletedTask;
 
     [ObservableProperty] private ObservableCollection<DirectoryNodeViewModel> _rootDrives = new();
     [ObservableProperty]
@@ -60,13 +61,12 @@ public partial class MainViewModel : ObservableObject
     private long _scanReadErrorCount;
     [ObservableProperty] private long _scannedItemCount;
     [ObservableProperty] private string _scanMetricsLabel = "本次扫描 · 尚无结果";
-    [ObservableProperty] private string _indexFreshnessText = "上次完整扫描：请先选择范围";
+    [ObservableProperty] private string _indexFreshnessText = "索引新鲜度：尚未选择范围";
+    [ObservableProperty] private ScanIndexFreshnessState _indexFreshnessState = ScanIndexFreshnessState.Unknown;
     public string FileListSourceHint => string.IsNullOrWhiteSpace(SearchKeyword)
         ? "目录视图显示已索引项目；若无索引记录则回退直接读取目录，旧索引记录可能保留。"
         : "搜索结果来自本地索引；索引可能包含此前扫描时保留的记录。";
-    /// <summary>R6.2: human-readable freshness of the latest completed scan covering the selected scope.</summary>
-    /// <summary>R6.2: true when the selected scope has never completed a scan or its index is older than 24h.</summary>
-    [ObservableProperty] private bool _isIndexStale;
+    /// <summary>Freshness state and timestamp for the latest complete scan covering the selected scope.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ScopeHint))]
     private string _statusMessage = "就绪";
@@ -173,8 +173,8 @@ public partial class MainViewModel : ObservableObject
 
         if (!IsUsableDirectoryNode(value))
         {
-            IndexFreshnessText = "上次完整扫描：尚无记录";
-            IsIndexStale = false;
+            IndexFreshnessText = "索引新鲜度：尚未选择范围";
+            IndexFreshnessState = ScanIndexFreshnessState.Unknown;
             IsViewLoading = false;
             if (string.IsNullOrWhiteSpace(SearchKeyword))
             {
@@ -188,7 +188,9 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        _ = RefreshIndexFreshnessAsync(value!.FullPath, freshnessVersion);
+        IndexFreshnessText = "正在检查上次完整扫描…";
+        IndexFreshnessState = ScanIndexFreshnessState.Checking;
+        LastFreshnessOperationTask = RefreshIndexFreshnessAsync(value!.FullPath, freshnessVersion);
 
         if (string.IsNullOrWhiteSpace(SearchKeyword))
             LastViewOperationTask = LoadFilesForDirectoryCoreAsync(value!.FullPath, viewVersion, requireSelectedNodeMatch: true);
@@ -204,7 +206,11 @@ public partial class MainViewModel : ObservableObject
             if (freshnessVersion != Volatile.Read(ref _freshnessVersion)
                 || !string.Equals(SelectedNode?.FullPath, scopePath, StringComparison.OrdinalIgnoreCase))
                 return;
-            (IndexFreshnessText, IsIndexStale) = ScanSnapshotInfo.FormatFreshness(snapshot);
+            var (freshnessText, isStale) = ScanSnapshotInfo.FormatFreshness(snapshot);
+            IndexFreshnessText = freshnessText;
+            IndexFreshnessState = snapshot is null
+                ? ScanIndexFreshnessState.Stale
+                : isStale ? ScanIndexFreshnessState.Stale : ScanIndexFreshnessState.Fresh;
         }
         catch
         {
@@ -212,7 +218,7 @@ public partial class MainViewModel : ObservableObject
                 && string.Equals(SelectedNode?.FullPath, scopePath, StringComparison.OrdinalIgnoreCase))
             {
                 IndexFreshnessText = "上次完整扫描：更新时间暂不可用";
-                    IsIndexStale = true;
+                IndexFreshnessState = ScanIndexFreshnessState.Unavailable;
             }
         }
     }
@@ -474,7 +480,7 @@ public partial class MainViewModel : ObservableObject
         IsScanning = true;
         ScanState = ScanState.Scanning;
         ScannedFileCount = ScannedDirCount = ScannedTotalBytes = 0;
-        ScanMetricsLabel = $"本次扫描 · {targetPath}";
+        ScanMetricsLabel = $"本次扫描 · 实际遍历目录含根目录 · {targetPath}";
         StatusMessage = $"正在扫描: {targetPath}";
         int? scanHistoryId = null;
         int progressOpen = 1;
@@ -508,6 +514,16 @@ public partial class MainViewModel : ObservableObject
                     await RefreshIndexFreshnessAsync(SelectedNode!.FullPath, freshnessVersion);
                 }
                 StatusMessage = $"扫描完成：已扫描 {report.ScannedFilesCount:N0} 个文件";
+            }
+            else if (execution.Error is ScanPersistenceException persistenceError)
+            {
+                await FinishScanHistoryAsync(scanHistoryId, isCompleted: false,
+                    persistenceError.PersistedFilesCount, persistenceError.PersistedSizeBytes);
+                ScanState = ScanState.Failed;
+                string readErrorNote = persistenceError.ScanFailure is IncompleteScanException incompleteScan
+                    ? $"扫描阶段另有 {incompleteScan.ReadErrorCount:N0} 项读取错误。"
+                    : string.Empty;
+                StatusMessage = $"索引写入失败；已写入 {persistenceError.PersistedFilesCount:N0} 个文件。{readErrorNote}{persistenceError.Message} 可重新扫描。";
             }
             else if (execution.Error is IncompleteScanException incomplete)
             {
@@ -572,8 +588,10 @@ public partial class MainViewModel : ObservableObject
         Exception? scanError = null;
         long yieldedItems = 0;
         long yieldedFiles = 0;
-        long yieldedDirectories = 0;
         long yieldedBytes = 0;
+        long persistedFiles = 0;
+        long persistedDirectories = 0;
+        long persistedBytes = 0;
         try
         {
             await foreach (var item in _scanner.ScanDirectoryAsync(targetPath, capture, cancellationToken))
@@ -584,15 +602,28 @@ public partial class MainViewModel : ObservableObject
                     yieldedFiles++;
                     yieldedBytes += item.Size;
                 }
-                else
-                    yieldedDirectories++;
                 buffer.Add(item);
                 if (buffer.Count >= 1000)
                 {
-                    await _repository.BulkInsertOrUpdateAsync(buffer, cancellationToken);
-                    buffer.Clear();
+                    try
+                    {
+                        await _repository.BulkInsertOrUpdateAsync(buffer, cancellationToken);
+                        CountPersistedBatch(buffer, ref persistedFiles, ref persistedDirectories, ref persistedBytes);
+                        buffer.Clear();
+                    }
+                    catch (Exception persistenceError)
+                    {
+                        buffer.Clear(); // The repository owns transaction rollback; don't retry a failed batch implicitly.
+                        scanError = new ScanPersistenceException(persistenceError, null,
+                            persistedFiles, persistedDirectories, persistedBytes);
+                        throw;
+                    }
                 }
             }
+        }
+        catch (ScanPersistenceException ex)
+        {
+            scanError = ex;
         }
         catch (Exception ex)
         {
@@ -604,11 +635,14 @@ public partial class MainViewModel : ObservableObject
             try
             {
                 await _repository.BulkInsertOrUpdateAsync(buffer, CancellationToken.None);
+                CountPersistedBatch(buffer, ref persistedFiles, ref persistedDirectories, ref persistedBytes);
                 buffer.Clear();
             }
             catch (Exception persistenceError)
             {
-                scanError ??= persistenceError;
+                buffer.Clear();
+                scanError = new ScanPersistenceException(persistenceError, scanError,
+                    persistedFiles, persistedDirectories, persistedBytes);
             }
         }
 
@@ -620,15 +654,32 @@ public partial class MainViewModel : ObservableObject
             ScanCancelledException cancelled => new ScanProgressReport(targetPath, cancelled.ScannedFilesCount,
                 cancelled.ScannedDirectoriesCount, cancelled.TotalScannedSizeBytes, null,
                 cancelled.ReadErrorCount, cancelled.ScannedItemsCount),
+            ScanPersistenceException persistenceFailure => new ScanProgressReport(targetPath, yieldedFiles,
+                capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
+                persistenceFailure.Message, 0, yieldedItems),
             _ => capture.LatestReport with
             {
                 ScannedFilesCount = yieldedFiles,
-                ScannedDirectoriesCount = Math.Max(capture.LatestReport.ScannedDirectoriesCount, yieldedDirectories),
+                ScannedDirectoriesCount = capture.LatestReport.ScannedDirectoriesCount,
                 TotalScannedSizeBytes = yieldedBytes,
                 ScannedItemsCount = yieldedItems
             }
         };
         return new ScanExecutionResult(finalReport, scanError);
+    }
+
+    private static void CountPersistedBatch(IEnumerable<FileItem> items, ref long files, ref long directories, ref long bytes)
+    {
+        foreach (var item in items)
+        {
+            if (item.IsDirectory)
+                directories++;
+            else
+            {
+                files++;
+                bytes += item.Size;
+            }
+        }
     }
 
     private async Task FinishScanHistoryAsync(int? scanHistoryId, bool isCompleted, long fileCount, long totalSize)
@@ -657,14 +708,24 @@ public partial class MainViewModel : ObservableObject
 
     private sealed record ScanExecutionResult(ScanProgressReport Report, Exception? Error);
 
-    private sealed class ScanProgressCapture(IProgress<ScanProgressReport> target) : IProgress<ScanProgressReport>
+    private sealed class ScanProgressCapture(IProgress<ScanProgressReport> target) : IProgress<ScanProgressReport>, IScanProgressObserver
     {
+        private static readonly TimeSpan UiReportInterval = TimeSpan.FromMilliseconds(150);
+        private DateTime _lastUiReport = DateTime.MinValue;
+
         public ScanProgressReport LatestReport { get; private set; } = new(string.Empty, 0, 0, 0);
+
+        public void Observe(ScanProgressReport report) => LatestReport = report;
 
         public void Report(ScanProgressReport value)
         {
-            LatestReport = value;
-            target.Report(value);
+            Observe(value);
+            DateTime now = DateTime.UtcNow;
+            if (value.WarningMessage is not null || now - _lastUiReport >= UiReportInterval)
+            {
+                _lastUiReport = now;
+                target.Report(value);
+            }
         }
     }
 

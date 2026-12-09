@@ -132,15 +132,30 @@
                             <Border.Style>
                                 <Style TargetType="Border" BasedOn="{StaticResource DeckBadge}">
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsIndexStale}" Value="True">
+                                        <DataTrigger Binding="{Binding IndexFreshnessState}" Value="Stale">
                                             <Setter Property="Background" Value="{StaticResource DeckWarningBgBrush}" />
                                             <Setter Property="BorderBrush" Value="{StaticResource DeckWarningBorderBrush}" />
                                             <Setter Property="TextElement.Foreground" Value="{StaticResource DeckWarningTextBrush}" />
                                         </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsIndexStale}" Value="False">
+                                        <DataTrigger Binding="{Binding IndexFreshnessState}" Value="Unavailable">
+                                            <Setter Property="Background" Value="{StaticResource DeckWarningBgBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckWarningBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckWarningTextBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IndexFreshnessState}" Value="Fresh">
                                             <Setter Property="Background" Value="{StaticResource DeckSuccessBgBrush}" />
                                             <Setter Property="BorderBrush" Value="{StaticResource DeckSuccessBorderBrush}" />
                                             <Setter Property="TextElement.Foreground" Value="{StaticResource DeckSuccessTextBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IndexFreshnessState}" Value="Unknown">
+                                            <Setter Property="Background" Value="{StaticResource DeckSurfaceBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckTextMutedBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IndexFreshnessState}" Value="Checking">
+                                            <Setter Property="Background" Value="{StaticResource DeckSurfaceBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource DeckBorderBrush}" />
+                                            <Setter Property="TextElement.Foreground" Value="{StaticResource DeckTextMutedBrush}" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
