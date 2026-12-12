@@ -18,6 +18,7 @@ public sealed class CleanupCandidate
     public bool RequiresElevation { get; }
     // False unless a future executor can actually establish reversibility for this target.
     public bool Reversible { get; }
+    public AnalyzedObjectIdentity? AnalyzedObjectIdentity { get; }
 
     public bool IsSelected
     {
@@ -32,7 +33,8 @@ public sealed class CleanupCandidate
 
     public CleanupCandidate(FileItem item, JunkCategory category, JunkRiskLevel riskLevel,
         CleanupRecommendation recommendedAction, string reason, IEnumerable<string> evidence,
-        long reclaimableBytes, bool requiresElevation = false, bool reversible = false)
+        long reclaimableBytes, bool requiresElevation = false, bool reversible = false,
+        AnalyzedObjectIdentity? analyzedObjectIdentity = null)
     {
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(evidence);
@@ -55,6 +57,7 @@ public sealed class CleanupCandidate
         ReclaimableBytes = reclaimableBytes;
         RequiresElevation = requiresElevation;
         Reversible = reversible;
+        AnalyzedObjectIdentity = analyzedObjectIdentity;
         _isSelected = riskLevel == JunkRiskLevel.Safe && recommendedAction == CleanupRecommendation.Recommended;
     }
 }

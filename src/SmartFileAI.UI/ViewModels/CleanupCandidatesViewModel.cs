@@ -179,6 +179,11 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         var targets = _rows
             .Where(r => r.IsSelected && r.IsEligibleForSelection && !r.Candidate.Item.IsDirectory)
             .ToList();
+        if (targets.Any(row => row.AnalyzedObjectIdentity is null or { IsValid: false }))
+        {
+            StatusMessage = "部分候选缺少分析时文件对象标识；为防止路径被替换，已拒绝隔离。请重新分析并复核。";
+            return;
+        }
         if (targets.Count == 0)
         {
             StatusMessage = "没有可移入隔离区的普通文件（目录暂不支持隔离）。";
@@ -203,7 +208,8 @@ public partial class CleanupCandidatesViewModel : ObservableObject
             });
 
             var report = await Task.Run(
-                () => _batchQuarantine.QuarantineBatchAsync(targets.Select(t => t.FullPath), progress, qCts.Token),
+                () => _batchQuarantine.QuarantineBatchAsync(
+                    targets.Select(t => (t.FullPath, t.AnalyzedObjectIdentity!.Value)), progress, qCts.Token),
                 CancellationToken.None).ConfigureAwait(false);
 
             var succeededPaths = new HashSet<string>(

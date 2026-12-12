@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Cleanup;
 using SmartFileAI.Core.Models.Enums;
 
@@ -27,6 +28,10 @@ public sealed class CleanupCandidateRowViewModel : ObservableObject
     public bool IsEligibleForSelection => Candidate.RiskLevel == JunkRiskLevel.Safe
         && Candidate.RecommendedAction == CleanupRecommendation.Recommended;
     public string FullPath => Candidate.Item.FullPath;
+    public FileObjectIdentity? AnalyzedObjectIdentity => Candidate.AnalyzedObjectIdentity?.ToFileObjectIdentity();
+    public string AnalyzedObjectIdentityText => Candidate.AnalyzedObjectIdentity is { } identity
+        ? $"Volume {identity.VolumeSerialNumber:X16} · File {identity.FileIdHex}"
+        : "缺少当前文件对象标识（不可隔离）";
     public string FileName => Candidate.Item.Name;
     public string Extension => Candidate.Item.IsDirectory ? "文件夹" : Candidate.Item.Extension;
     public long Size => Candidate.Item.Size;

@@ -93,8 +93,8 @@ public sealed class FileRepository : IFileRepository, IDisposable, IAsyncDisposa
     {
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         const string sql = @"
-INSERT INTO Files (Name, FullPath, ParentPath, IsDirectory, Size, Extension, CreatedTime, ModifiedTime, Attributes)
-VALUES (@Name, @FullPath, @ParentPath, @IsDirectory, @Size, @Extension, @CreatedTime, @ModifiedTime, @Attributes)
+INSERT INTO Files (Name, FullPath, ParentPath, IsDirectory, Size, Extension, CreatedTime, ModifiedTime, Attributes, VolumeSerial, FileId)
+VALUES (@Name, @FullPath, @ParentPath, @IsDirectory, @Size, @Extension, @CreatedTime, @ModifiedTime, @Attributes, @VolumeSerial, @FileId)
 ON CONFLICT(FullPath) DO UPDATE SET
     Name = excluded.Name,
     ParentPath = excluded.ParentPath,
@@ -103,7 +103,9 @@ ON CONFLICT(FullPath) DO UPDATE SET
     Extension = excluded.Extension,
     CreatedTime = excluded.CreatedTime,
     ModifiedTime = excluded.ModifiedTime,
-    Attributes = excluded.Attributes;";
+    Attributes = excluded.Attributes,
+    VolumeSerial = excluded.VolumeSerial,
+    FileId = excluded.FileId;";
 
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -117,6 +119,8 @@ ON CONFLICT(FullPath) DO UPDATE SET
         var pCreatedTime = command.Parameters.Add("@CreatedTime", SqliteType.Text);
         var pModifiedTime = command.Parameters.Add("@ModifiedTime", SqliteType.Text);
         var pAttributes = command.Parameters.Add("@Attributes", SqliteType.Integer);
+        var pVolumeSerial = command.Parameters.Add("@VolumeSerial", SqliteType.Text);
+        var pFileId = command.Parameters.Add("@FileId", SqliteType.Text);
 
         foreach (var item in items)
         {
@@ -130,6 +134,8 @@ ON CONFLICT(FullPath) DO UPDATE SET
             pCreatedTime.Value = item.CreatedTime.ToString("o");
             pModifiedTime.Value = item.ModifiedTime.ToString("o");
             pAttributes.Value = (int)item.Attributes;
+            pVolumeSerial.Value = (object?)item.VolumeSerial ?? DBNull.Value;
+            pFileId.Value = (object?)item.FileId ?? DBNull.Value;
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -420,7 +426,9 @@ WHERE FullPath = {normalized} COLLATE NOCASE
         Extension = item.Extension?.ToLowerInvariant() ?? string.Empty,
         CreatedTime = item.CreatedTime,
         ModifiedTime = item.ModifiedTime,
-        Attributes = item.Attributes
+        Attributes = item.Attributes,
+        VolumeSerial = item.VolumeSerial,
+        FileId = item.FileId
     };
 
     private static string NormalizeDirectoryPath(string path)

@@ -19,25 +19,38 @@ public sealed class BatchQuarantineCoordinator : IBatchQuarantineCoordinator
         _quarantineService = quarantineService;
     }
 
-    public async Task<BatchQuarantineReport> QuarantineBatchAsync(
+    public Task<BatchQuarantineReport> QuarantineBatchAsync(
         IEnumerable<string> fullPaths,
         IProgress<(int Completed, int Total, string CurrentPath)>? progress = null,
         CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(fullPaths);
+        => QuarantineCoreAsync(fullPaths.Select(path => (path, (FileObjectIdentity?)null)), progress, cancellationToken);
 
-        var uniquePaths = new List<string>();
+    public Task<BatchQuarantineReport> QuarantineBatchAsync(
+        IEnumerable<(string FullPath, FileObjectIdentity ExpectedIdentity)> targets,
+        IProgress<(int Completed, int Total, string CurrentPath)>? progress = null,
+        CancellationToken cancellationToken = default)
+        => QuarantineCoreAsync(targets.Select(target => (target.FullPath, (FileObjectIdentity?)target.ExpectedIdentity)),
+            progress, cancellationToken);
+
+    private async Task<BatchQuarantineReport> QuarantineCoreAsync(
+        IEnumerable<(string FullPath, FileObjectIdentity? ExpectedIdentity)> targets,
+        IProgress<(int Completed, int Total, string CurrentPath)>? progress,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+
+        var uniqueTargets = new List<(string FullPath, FileObjectIdentity? ExpectedIdentity)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string raw in fullPaths)
+        foreach (var target in targets)
         {
-            if (string.IsNullOrWhiteSpace(raw)) continue;
-            string trimmed = raw.Trim();
-            if (seen.Add(trimmed)) uniquePaths.Add(trimmed);
+            if (string.IsNullOrWhiteSpace(target.FullPath)) continue;
+            string trimmed = target.FullPath.Trim();
+            if (seen.Add(trimmed)) uniqueTargets.Add((trimmed, target.ExpectedIdentity));
         }
 
-        var results = new List<BatchQuarantineItemResult>(uniquePaths.Count);
+        var results = new List<BatchQuarantineItemResult>(uniqueTargets.Count);
         bool cancelled = false;
-        int total = uniquePaths.Count;
+        int total = uniqueTargets.Count;
 
         for (int i = 0; i < total; i++)
         {
@@ -47,7 +60,8 @@ public sealed class BatchQuarantineCoordinator : IBatchQuarantineCoordinator
                 break;
             }
 
-            string path = uniquePaths[i];
+            var target = uniqueTargets[i];
+            string path = target.FullPath;
             string fileName = Path.GetFileName(path);
             if (string.IsNullOrEmpty(fileName)) fileName = path;
 
@@ -55,7 +69,9 @@ public sealed class BatchQuarantineCoordinator : IBatchQuarantineCoordinator
 
             try
             {
-                var outcome = await _quarantineService.QuarantineAsync(path, cancellationToken).ConfigureAwait(false);
+                var outcome = target.ExpectedIdentity is { } expected
+                    ? await _quarantineService.QuarantineAsync(path, expected, cancellationToken).ConfigureAwait(false)
+                    : await _quarantineService.QuarantineAsync(path, cancellationToken).ConfigureAwait(false);
                 results.Add(new BatchQuarantineItemResult(path, fileName, outcome));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

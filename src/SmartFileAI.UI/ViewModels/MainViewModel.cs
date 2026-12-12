@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Security;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,7 @@ public partial class MainViewModel : ObservableObject
     private readonly IFileScanner _scanner;
     private readonly IFileRepository _repository;
     private readonly IQuarantineService _quarantineService;
+    private readonly IFileIdentityProvider? _identityProvider;
     private readonly IMainUiInteraction? _uiInteraction;
     private CancellationTokenSource? _scanCts;
     private long _viewVersion;
@@ -59,6 +61,8 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ScopeHint))]
     private long _scanReadErrorCount;
+    public bool HasScanReadErrors => ScanReadErrorCount > 0;
+    partial void OnScanReadErrorCountChanged(long value) => OnPropertyChanged(nameof(HasScanReadErrors));
     [ObservableProperty] private long _scannedItemCount;
     [ObservableProperty] private string _scanMetricsLabel = "本次扫描 · 尚无结果";
     [ObservableProperty] private string _indexFreshnessText = "索引新鲜度：尚未选择范围";
@@ -70,6 +74,13 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ScopeHint))]
     private string _statusMessage = "就绪";
+    [ObservableProperty] private bool _isScanReadErrorDetailsExpanded;
+    [ObservableProperty] private IReadOnlyList<ScanReadErrorDetail> _scanReadErrorDetails = Array.Empty<ScanReadErrorDetail>();
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOmittedScanReadErrorDetails), nameof(OmittedScanReadErrorDetailText))]
+    private long _omittedScanReadErrorDetailCount;
+    public bool HasOmittedScanReadErrorDetails => OmittedScanReadErrorDetailCount > 0;
+    public string OmittedScanReadErrorDetailText => $"另有 {OmittedScanReadErrorDetailCount:N0} 条失败详情未保留";
     [ObservableProperty] private long _scannedFileCount;
     [ObservableProperty] private long _scannedDirCount;
     [ObservableProperty] private long _scannedTotalBytes;
@@ -106,7 +117,7 @@ public partial class MainViewModel : ObservableObject
         get
         {
             if (IsScanning)
-                return "扫描进行中：只读取文件信息并写入本地索引。切换左侧选中的目录不会改变本次扫描范围。";
+                return "扫描进行中：只读取文件信息并写入本地索引。切换左侧选择不会改变本次范围。";
             if (!IsUsableDirectoryNode(SelectedNode))
                 return RootDrives.Count > 0
                     ? "尚未选择目录。请先在左侧目录树中选择要扫描的目录后再点击“开始扫描”。"
@@ -115,27 +126,19 @@ public partial class MainViewModel : ObservableObject
                 return "已选择整个驱动器根目录，开始扫描前将再次确认。建议优先展开并选择具体子目录。";
             if (ScanState is not ScanState.Idle && !string.IsNullOrWhiteSpace(LastScanTarget)
                 && string.Equals(LastScanTarget, SelectedNode!.FullPath, StringComparison.OrdinalIgnoreCase))
-                return $"该范围最近一次扫描：{ScanStateText}。可再次扫描以更新索引。";
+                return "范围已确认；可再次扫描以更新结果。";
             return "确认范围无误后点击“开始扫描”。扫描只读取文件信息并写入本地索引，不修改文件。";
         }
     }
 
-    private string ScanStateText => ScanState switch
-    {
-        ScanState.Scanning => "扫描中",
-        ScanState.Completed => "扫描完成",
-        ScanState.PartiallyCompleted => "部分完成",
-        ScanState.Cancelled => "已取消",
-        ScanState.Failed => "扫描失败",
-        _ => "就绪"
-    };
-
     public MainViewModel(IFileScanner scanner, IFileRepository repository, IQuarantineService quarantineService,
-        IMainUiInteraction? uiInteraction = null, bool autoLoadDrives = true)
+        IMainUiInteraction? uiInteraction = null, bool autoLoadDrives = true,
+        IFileIdentityProvider? identityProvider = null)
     {
         _scanner = scanner;
         _repository = repository;
         _quarantineService = quarantineService;
+        _identityProvider = identityProvider;
         _uiInteraction = uiInteraction;
         if (autoLoadDrives) LoadDrives();
     }
@@ -299,8 +302,10 @@ public partial class MainViewModel : ObservableObject
 
         try
         {
-            var dbFiles = (await _repository.GetFilesByDirectoryAsync(directoryPath, sortMode))
-                .Where(f => !QuarantinePaths.IsQuarantinePath(f.FullPath)).ToList();
+            var indexedFiles = (await _repository.GetFilesByDirectoryAsync(directoryPath, sortMode))
+                .Where(f => !QuarantinePaths.IsQuarantinePath(f.FullPath))
+                .ToList();
+            var dbFiles = await FilterIndexedItemsStillCurrentAsync(indexedFiles);
 
             if (!IsDirectoryResultStillCurrent(version, directoryPath, sortMode, requireSelectedNodeMatch))
                 return;
@@ -342,6 +347,61 @@ public partial class MainViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(SearchKeyword)) return false;
         if (requireSelectedNodeMatch && !PathsEqualOrBothNull(CurrentSelectedDirectoryPath(), directoryPath)) return false;
         return true;
+    }
+
+    private async Task<List<FileItem>> FilterIndexedItemsStillCurrentAsync(IReadOnlyList<FileItem> items)
+    {
+        var current = new List<FileItem>(items.Count);
+        foreach (var item in items)
+        {
+            if (await IsIndexedItemStillCurrentAsync(item))
+                current.Add(item);
+        }
+        return current;
+    }
+
+    private async Task<FileObjectIdentity> GetCurrentIdentityAsync(string path)
+    {
+        if (_identityProvider is not null)
+            return await Task.Run(() => _identityProvider.GetCurrentIdentity(path));
+        return await _quarantineService.GetCurrentIdentityAsync(path);
+    }
+
+    private async Task<bool> IsIndexedItemStillCurrentAsync(FileItem item)
+    {
+        try
+        {
+            FileAttributes attributes = File.GetAttributes(item.FullPath);
+            bool isDirectory = (attributes & FileAttributes.Directory) != 0;
+            if (isDirectory != item.IsDirectory || (attributes & FileAttributes.ReparsePoint) != 0)
+                return false;
+            if (isDirectory) return Directory.Exists(item.FullPath);
+
+            var info = new FileInfo(item.FullPath);
+            info.Refresh();
+            if (!info.Exists || info.Length != item.Size
+                || Math.Abs((info.LastWriteTimeUtc - item.ModifiedTime.ToUniversalTime()).TotalSeconds) >= 2)
+                return false;
+
+            FileObjectIdentity? indexedIdentity = FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId);
+            if (indexedIdentity is null || !indexedIdentity.Value.IsValid)
+                return false;
+
+            try
+            {
+                FileObjectIdentity currentIdentity = await GetCurrentIdentityAsync(item.FullPath);
+                return currentIdentity.IsValid && indexedIdentity.Value.IsSameObject(currentIdentity);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException
+            or ArgumentException or NotSupportedException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     private static List<FileItem> EnumerateDirectorySnapshot(string directoryPath)
@@ -423,17 +483,23 @@ public partial class MainViewModel : ObservableObject
 
         try
         {
-            var results = await _repository.SearchFilesAsync(keyword, null, 500, scopePath, sortMode);
+            var results = (await _repository.SearchFilesAsync(keyword, null, 500, scopePath, sortMode))
+                .Where(f => !QuarantinePaths.IsQuarantinePath(f.FullPath))
+                .ToList();
+            var currentResults = await FilterIndexedItemsStillCurrentAsync(results);
             if (!IsSearchResultStillCurrent(version, keyword, scopePath, sortMode))
                 return;
 
             SelectedFile = null;
             CurrentFiles.Clear();
-            foreach (var file in results.Where(f => !QuarantinePaths.IsQuarantinePath(f.FullPath)))
+            foreach (var file in currentResults)
                 CurrentFiles.Add(file);
 
             string scopeText = scopePath is null ? "全局索引" : scopePath;
-            StatusMessage = $"搜索完成: {CurrentFiles.Count:N0} 个结果（范围: {scopeText}）";
+            string hiddenNote = results.Count > currentResults.Count
+                ? $"；已隐藏 {results.Count - currentResults.Count:N0} 条已失效或缺少对象身份的旧索引记录，重新扫描后可检索"
+                : string.Empty;
+            StatusMessage = $"搜索完成: {CurrentFiles.Count:N0} 个结果（范围: {scopeText}）{hiddenNote}";
         }
         catch (Exception ex)
         {
@@ -478,13 +544,16 @@ public partial class MainViewModel : ObservableObject
         var token = _scanCts.Token;
         LastScanTarget = targetPath;
         ScanReadErrorCount = 0;
+        ScanReadErrorDetails = Array.Empty<ScanReadErrorDetail>();
+        OmittedScanReadErrorDetailCount = 0;
+        IsScanReadErrorDetailsExpanded = false;
         ScannedItemCount = 0;
         IsScanning = true;
         ScanState = ScanState.Scanning;
         ScannedFileCount = ScannedDirCount = ScannedTotalBytes = 0;
         IndexedFileCount = IndexedTotalBytes = 0;
-        ScanMetricsLabel = $"本次扫描发现 · DIRS 为实际遍历目录（含根目录） · {targetPath}";
-        StatusMessage = $"正在扫描: {targetPath}";
+        ScanMetricsLabel = "本次扫描统计";
+        StatusMessage = "正在扫描…";
         int? scanHistoryId = null;
         int progressOpen = 1;
         var progress = new ScanProgressReporter(report =>
@@ -508,7 +577,7 @@ public partial class MainViewModel : ObservableObject
             {
                 await FinishScanHistoryAsync(scanHistoryId, isCompleted: true, execution.PersistedFilesCount, execution.PersistedSizeBytes);
                 ScanState = ScanState.Completed;
-                StatusMessage = $"扫描完成：已扫描 {report.ScannedFilesCount:N0} 个文件";
+                StatusMessage = "扫描完成。";
                 if (IsUsableDirectoryNode(SelectedNode))
                 {
                     long freshnessVersion = Interlocked.Increment(ref _freshnessVersion);
@@ -518,7 +587,7 @@ public partial class MainViewModel : ObservableObject
                         await SearchAsync();
                     await RefreshIndexFreshnessAsync(SelectedNode!.FullPath, freshnessVersion);
                 }
-                StatusMessage = $"扫描完成：已扫描 {report.ScannedFilesCount:N0} 个文件";
+                StatusMessage = "扫描完成。";
             }
             else if (execution.Error is ScanPersistenceException persistenceError)
             {
@@ -526,8 +595,10 @@ public partial class MainViewModel : ObservableObject
                     persistenceError.PersistedFilesCount, persistenceError.PersistedSizeBytes);
                 ScanState = ScanState.Failed;
                 string readErrorNote = persistenceError.ReadErrorCount > 0
-                    ? $"扫描阶段另有 {persistenceError.ReadErrorCount:N0} 项读取错误。"
+                    ? $"扫描阶段另有 {persistenceError.ReadErrorCount:N0} 次可恢复读取失败事件。"
                     : string.Empty;
+                ScanReadErrorDetails = persistenceError.ReadErrorDetails;
+                OmittedScanReadErrorDetailCount = persistenceError.OmittedReadErrorDetailCount;
                 StatusMessage = $"索引写入失败；已写入 {persistenceError.PersistedFilesCount:N0} 个文件。{readErrorNote}{persistenceError.Message} 可重新扫描。";
             }
             else if (execution.Error is IncompleteScanException incomplete)
@@ -536,19 +607,28 @@ public partial class MainViewModel : ObservableObject
                 if (incomplete.ScannedItemsCount > 0)
                 {
                     ScanState = ScanState.PartiallyCompleted;
-                    StatusMessage = $"部分完成：已扫描可访问内容，遇到 {incomplete.ReadErrorCount:N0} 项读取错误。可点击“开始扫描”重试。";
+                    StatusMessage = $"部分完成：遇到 {incomplete.ReadErrorCount:N0} 次可恢复读取失败事件。可查看详情或重试。";
+                    ScanReadErrorDetails = incomplete.ReadErrorDetails;
+                    OmittedScanReadErrorDetailCount = incomplete.OmittedReadErrorDetailCount;
                 }
                 else
                 {
                     ScanState = ScanState.Failed;
-                    StatusMessage = $"扫描失败：没有可用结果，遇到 {incomplete.ReadErrorCount:N0} 项读取错误。请确认范围可访问后重试。";
+                    StatusMessage = $"扫描失败：没有可用结果，遇到 {incomplete.ReadErrorCount:N0} 次可恢复读取失败事件。可查看详情后重试。";
                 }
             }
             else if (execution.Error is OperationCanceledException)
             {
                 await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, execution.PersistedFilesCount, execution.PersistedSizeBytes);
                 ScanState = ScanState.Cancelled;
-                StatusMessage = "扫描已取消；计数仅代表取消前已扫描内容，列表可能含部分本次结果。可再次扫描重试。";
+                if (execution.Error is ScanCancelledException cancelled)
+                {
+                    ScanReadErrorDetails = cancelled.ReadErrorDetails;
+                    OmittedScanReadErrorDetailCount = cancelled.OmittedReadErrorDetailCount;
+                }
+                StatusMessage = ScanReadErrorCount > 0
+                    ? $"扫描已取消；统计为取消前数据，遇到 {ScanReadErrorCount:N0} 次可恢复读取失败事件，可查看详情后重试。"
+                    : "扫描已取消；统计为取消前数据。列表可能含旧索引结果。可再次扫描重试。";
             }
             else
             {
@@ -626,7 +706,8 @@ public partial class MainViewModel : ObservableObject
                         buffer.Clear(); // The atomic transaction was cancelled before commit and rolled back.
                         scanError = new ScanCancelledException(cancellationToken, yieldedItems, yieldedFiles,
                             capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
-                            capture.LatestReport.ReadErrorCount);
+                            capture.LatestReport.ReadErrorCount, capture.LatestReport.ReadErrorDetails,
+                            capture.LatestReport.OmittedReadErrorDetailCount);
                         break;
                     }
                     catch (Exception persistenceError)
@@ -634,12 +715,14 @@ public partial class MainViewModel : ObservableObject
                         var scanFailure = capture.LatestReport.ReadErrorCount > 0
                             ? new IncompleteScanException("扫描读取存在跳过项。", null,
                                 capture.LatestReport.ReadErrorCount, yieldedItems, yieldedFiles,
-                                capture.LatestReport.ScannedDirectoriesCount, yieldedBytes)
+                                capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
+                                capture.LatestReport.ReadErrorDetails, capture.LatestReport.OmittedReadErrorDetailCount)
                             : null;
                         buffer.Clear(); // The repository owns transaction rollback; don't retry a failed batch implicitly.
                         throw new ScanPersistenceException(persistenceError, scanFailure,
                             persistedFiles, persistedDirectories, persistedBytes,
-                            capture.LatestReport.ReadErrorCount);
+                            capture.LatestReport.ReadErrorCount, capture.LatestReport.ReadErrorDetails,
+                            capture.LatestReport.OmittedReadErrorDetailCount);
                     }
                 }
             }
@@ -676,8 +759,21 @@ public partial class MainViewModel : ObservableObject
                         ScanCancelledException cancelled => cancelled.ReadErrorCount,
                         _ => capture.LatestReport.ReadErrorCount
                     };
+                    var readErrorDetails = scanError switch
+                    {
+                        IncompleteScanException incomplete => incomplete.ReadErrorDetails,
+                        ScanCancelledException cancelled => cancelled.ReadErrorDetails,
+                        _ => capture.LatestReport.ReadErrorDetails ?? Array.Empty<ScanReadErrorDetail>()
+                    };
+                    long omittedDetails = scanError switch
+                    {
+                        IncompleteScanException incomplete => incomplete.OmittedReadErrorDetailCount,
+                        ScanCancelledException cancelled => cancelled.OmittedReadErrorDetailCount,
+                        _ => capture.LatestReport.OmittedReadErrorDetailCount
+                    };
                     scanError = new ScanPersistenceException(persistenceError, scanError,
-                        persistedFiles, persistedDirectories, persistedBytes, readErrorCount);
+                        persistedFiles, persistedDirectories, persistedBytes, readErrorCount,
+                        readErrorDetails, omittedDetails);
                 }
 
         }
@@ -686,15 +782,18 @@ public partial class MainViewModel : ObservableObject
         {
             IncompleteScanException incomplete => new ScanProgressReport(targetPath, incomplete.ScannedFilesCount,
                 incomplete.ScannedDirectoriesCount, incomplete.TotalScannedSizeBytes, incomplete.Message,
-                incomplete.ReadErrorCount, incomplete.ScannedItemsCount),
+                incomplete.ReadErrorCount, incomplete.ScannedItemsCount,
+                ReadErrorDetails: incomplete.ReadErrorDetails, OmittedReadErrorDetailCount: incomplete.OmittedReadErrorDetailCount),
             ScanCancelledException cancelled => new ScanProgressReport(targetPath, cancelled.ScannedFilesCount,
                 cancelled.ScannedDirectoriesCount, cancelled.TotalScannedSizeBytes, null,
                 cancelled.ReadErrorCount, cancelled.ScannedItemsCount,
-                persistedFiles, persistedDirectories, persistedBytes),
+                persistedFiles, persistedDirectories, persistedBytes,
+                cancelled.ReadErrorDetails, cancelled.OmittedReadErrorDetailCount),
             ScanPersistenceException persistenceFailure => new ScanProgressReport(targetPath, yieldedFiles,
                 capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
                 persistenceFailure.Message, persistenceFailure.ReadErrorCount, yieldedItems,
-                persistedFiles, persistedDirectories, persistedBytes),
+                persistedFiles, persistedDirectories, persistedBytes,
+                persistenceFailure.ReadErrorDetails, persistenceFailure.OmittedReadErrorDetailCount),
             _ => capture.LatestReport with
             {
                 ScannedFilesCount = yieldedFiles,
@@ -734,6 +833,9 @@ public partial class MainViewModel : ObservableObject
         ScannedTotalBytes = report.TotalScannedSizeBytes;
         ScannedItemCount = report.ScannedItemsCount;
         ScanReadErrorCount = report.ReadErrorCount;
+        if (report.ReadErrorDetails is { Count: > 0 })
+            ScanReadErrorDetails = report.ReadErrorDetails;
+        OmittedScanReadErrorDetailCount = report.OmittedReadErrorDetailCount;
         IndexedFileCount = report.IndexedFilesCount;
         IndexedTotalBytes = report.IndexedSizeBytes;
     }
@@ -796,6 +898,9 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
+    public void ToggleScanReadErrorDetails() => IsScanReadErrorDetailsExpanded = !IsScanReadErrorDetailsExpanded;
+
+    [RelayCommand]
     public void CancelScan() => _scanCts?.Cancel();
 
     [RelayCommand]
@@ -826,8 +931,45 @@ public partial class MainViewModel : ObservableObject
 
         long viewVersion = Volatile.Read(ref _viewVersion);
         var target = SelectedFile;
-        if (_uiInteraction is not null && !_uiInteraction.ConfirmQuarantine(target.FullPath))
+        FileObjectIdentity? indexedIdentity = FileObjectIdentity.FromPersisted(target.VolumeSerial, target.FileId);
+        if (indexedIdentity is null || !indexedIdentity.Value.IsValid)
+        {
+            StatusMessage = "所选文件缺少有效的扫描时对象标识；可能是旧索引或实时目录快照。请重新扫描后再隔离。";
             return;
+        }
+        FileObjectIdentity expectedIdentity = indexedIdentity.Value;
+
+        try
+        {
+            FileObjectIdentity currentIdentity = await GetCurrentIdentityAsync(target.FullPath);
+            if (!currentIdentity.IsValid || !expectedIdentity.IsSameObject(currentIdentity))
+            {
+                StatusMessage = "当前文件对象与扫描索引记录不一致，可能已被替换；未隔离。请重新扫描并复核。";
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"无法验证当前文件对象：{ex.Message}；为避免隔离过期索引指向的新文件，已拒绝操作。";
+            return;
+        }
+        if (_uiInteraction is not null && !_uiInteraction.ConfirmQuarantine(target.FullPath, expectedIdentity))
+            return;
+
+        try
+        {
+            FileObjectIdentity confirmedIdentity = await GetCurrentIdentityAsync(target.FullPath);
+            if (!confirmedIdentity.IsSameObject(expectedIdentity))
+            {
+                StatusMessage = "确认期间文件对象已变化；未隔离。请刷新并重新确认。";
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"确认后无法验证文件对象：{ex.Message}；未隔离。";
+            return;
+        }
 
         // Re-check view identity after confirmation dialog returns.
         if (!IsViewVersionCurrent(viewVersion) || !ReferenceEquals(SelectedFile, target) || !CurrentFiles.Contains(target))
@@ -835,7 +977,7 @@ public partial class MainViewModel : ObservableObject
 
         try
         {
-            var outcome = await _quarantineService.QuarantineAsync(target.FullPath);
+            var outcome = await _quarantineService.QuarantineAsync(target.FullPath, expectedIdentity);
             if (!IsViewVersionCurrent(viewVersion)) return;
             if (outcome.IsSuccess)
             {

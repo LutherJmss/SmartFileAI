@@ -8,9 +8,12 @@ public sealed class IncompleteScanException : IOException
     public long ScannedFilesCount { get; }
     public long ScannedDirectoriesCount { get; }
     public long TotalScannedSizeBytes { get; }
+    public IReadOnlyList<ScanReadErrorDetail> ReadErrorDetails { get; }
+    public long OmittedReadErrorDetailCount { get; }
 
     public IncompleteScanException(string message, Exception? innerException, long readErrorCount,
-        long scannedItemsCount, long scannedFilesCount, long scannedDirectoriesCount, long totalScannedSizeBytes)
+        long scannedItemsCount, long scannedFilesCount, long scannedDirectoriesCount, long totalScannedSizeBytes,
+        IReadOnlyList<ScanReadErrorDetail>? readErrorDetails = null, long omittedReadErrorDetailCount = 0)
         : base(message, innerException)
     {
         ReadErrorCount = readErrorCount;
@@ -18,5 +21,7 @@ public sealed class IncompleteScanException : IOException
         ScannedFilesCount = scannedFilesCount;
         ScannedDirectoriesCount = scannedDirectoriesCount;
         TotalScannedSizeBytes = totalScannedSizeBytes;
+        ReadErrorDetails = Array.AsReadOnly((readErrorDetails ?? Array.Empty<ScanReadErrorDetail>()).ToArray());
+        OmittedReadErrorDetailCount = omittedReadErrorDetailCount;
     }
 }

@@ -3,6 +3,7 @@ using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
 using SmartFileAI.Database;
+using SmartFileAI.FileOperations.Quarantine;
 using SmartFileAI.Scanner;
 using SmartFileAI.UI.ViewModels;
 using Xunit;
@@ -20,6 +21,53 @@ public sealed class MainViewModelScanTests : IDisposable
         _dbPath = Path.Combine(_root, "scan.db");
         using var context = new SmartFileAIDbContext(_dbPath);
         context.InitializeDatabaseAsync().GetAwaiter().GetResult();
+    }
+
+    [Fact]
+    public async Task DirectoryView_FiltersDeletedAndReplacedStaleIndexRows()
+    {
+        string target = MakeDirectory("stale-index-view");
+        string deleted = Path.Combine(target, "deleted.tmp");
+        string replaced = Path.Combine(target, "replaced.tmp");
+        await File.WriteAllTextAsync(deleted, "A");
+        await File.WriteAllTextAsync(replaced, "AAAAA");
+        DateTime originalModifiedUtc = DateTime.UtcNow.AddDays(-2);
+        File.SetLastWriteTimeUtc(replaced, originalModifiedUtc);
+        using var repository = new FileRepository(_dbPath);
+        var scanner = new NormalScanner(new WindowsFileIdentityProvider());
+        var seedVm = CreateViewModel(scanner, repository, target);
+        await seedVm.LastViewOperationTask;
+        await seedVm.StartScanAsync();
+        var quarantine = new NullQuarantineService();
+        var vm = new MainViewModel(scanner, repository, quarantine, autoLoadDrives: false,
+            identityProvider: new WindowsFileIdentityProvider())
+        {
+            SelectedNode = new DirectoryNodeViewModel(Path.GetFileName(target), target, false)
+        };
+        await vm.LastViewOperationTask;
+        Assert.Equal(2, vm.CurrentFiles.Count); // A valid persisted identity for the same live object remains visible.
+
+        File.Delete(deleted);
+        File.Delete(replaced);
+        await File.WriteAllTextAsync(replaced, "BBBBB");
+        File.SetLastWriteTimeUtc(replaced, originalModifiedUtc);
+        await vm.LoadFilesForDirectoryAsync(target);
+
+        Assert.DoesNotContain(vm.CurrentFiles, item => item.FullPath == deleted);
+        var liveReplacement = Assert.Single(vm.CurrentFiles);
+        Assert.Equal(replaced, liveReplacement.FullPath);
+        Assert.Null(FileObjectIdentity.FromPersisted(liveReplacement.VolumeSerial, liveReplacement.FileId));
+        Assert.Contains("旧索引记录可能保留", vm.FileListSourceHint);
+        Assert.Equal("已加载 1 个项目", vm.StatusMessage);
+
+        vm.SelectedFile = liveReplacement;
+        await vm.QuarantineSelectedFileAsync();
+        Assert.Contains("缺少有效的扫描时对象标识", vm.StatusMessage);
+        Assert.Empty(quarantine.QuarantinedPaths);
+
+        vm.SearchKeyword = "replaced";
+        await vm.SearchAsync();
+        Assert.Empty(vm.CurrentFiles); // Search uses the same persisted-vs-live object identity check.
     }
 
     [Fact]
@@ -81,13 +129,17 @@ public sealed class MainViewModelScanTests : IDisposable
 
         Assert.Equal(ScanState.PartiallyCompleted, vm.ScanState);
         Assert.Equal(1, vm.ScanReadErrorCount);
+        Assert.Equal("AccessDenied", Assert.Single(vm.ScanReadErrorDetails).Category);
+        Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
         Assert.Equal(1, vm.ScannedFileCount);
         Assert.Equal(1, vm.IndexedFileCount);
         Assert.Equal(new FileInfo(filePath).Length, vm.ScannedTotalBytes);
         Assert.Equal(new FileInfo(filePath).Length, vm.IndexedTotalBytes);
         Assert.Contains("部分完成", vm.StatusMessage);
-        Assert.Contains("1 项读取错误", vm.StatusMessage);
-        Assert.Contains("可点击“开始扫描”重试", vm.StatusMessage);
+        Assert.Contains("1 次可恢复读取失败事件", vm.StatusMessage);
+        Assert.True(vm.HasScanReadErrors);
+        Assert.Single(vm.ScanReadErrorDetails);
+        Assert.Contains("可查看详情或重试", vm.StatusMessage);
         Assert.Contains("已索引项目", vm.FileListSourceHint);
         Assert.Contains(filePath, (await repository.GetFilesByDirectoryAsync(target)).Select(item => item.FullPath));
 
@@ -125,7 +177,7 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.Equal(ScanState.Failed, vm.ScanState);
         Assert.Contains("索引写入失败", vm.StatusMessage);
         Assert.Contains("已写入 1,000 个文件", vm.StatusMessage);
-        Assert.Contains("另有 1 项读取错误", vm.StatusMessage);
+        Assert.Contains("另有 1 次可恢复读取失败事件", vm.StatusMessage);
         Assert.Equal(1001, vm.ScannedFileCount);
         Assert.Equal(1000, vm.IndexedFileCount);
         Assert.Equal(1001 * 12, vm.ScannedTotalBytes);
@@ -155,15 +207,20 @@ public sealed class MainViewModelScanTests : IDisposable
 
         Assert.Equal(ScanState.Failed, vm.ScanState);
         Assert.Equal(2, vm.ScanReadErrorCount);
-        Assert.Contains("另有 2 项读取错误", vm.StatusMessage);
+        Assert.Contains("另有 2 次可恢复读取失败事件", vm.StatusMessage);
+        Assert.Equal(2, vm.ScanReadErrorDetails.Count);
+        Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
         Assert.Equal(2000, vm.ScannedFileCount);
         Assert.Equal(1000, vm.IndexedFileCount);
-        Assert.Contains("本次扫描发现", vm.ScanMetricsLabel);
-        Assert.Contains("实际遍历目录（含根目录）", vm.ScanMetricsLabel);
+        Assert.Equal("本次扫描统计", vm.ScanMetricsLabel);
+        Assert.DoesNotContain(target, vm.ScanMetricsLabel);
         Assert.Equal(1000, (await backing.GetFilesByDirectoryAsync(target)).Count());
         Assert.Equal(1000, vm.IndexedFileCount);
         Assert.Equal(2000 * 12, vm.ScannedTotalBytes);
         Assert.Equal(1000 * 12, vm.IndexedTotalBytes);
+        var indexedFile = (await backing.GetFilesByDirectoryAsync(target)).First(item => item.Name == "item-00000.txt");
+        Assert.Null(indexedFile.FileId); // Synthetic scanner inputs do not claim a live file identity.
+        Assert.Null(indexedFile.VolumeSerial);
         await using var context = new SmartFileAIDbContext(_dbPath);
         var history = Assert.Single(context.ScanHistories.AsEnumerable());
         Assert.False(history.IsCompleted);
@@ -224,6 +281,22 @@ public sealed class MainViewModelScanTests : IDisposable
         await using var context = new SmartFileAIDbContext(_dbPath);
         Assert.Equal(2, context.ScanHistories.Count());
         Assert.All(context.ScanHistories, history => Assert.True(history.IsCompleted));
+    }
+
+    [Fact]
+    public async Task RealScannerPersistsCapturedFileObjectIdentity()
+    {
+        string target = MakeDirectory("identity-scan");
+        string filePath = Path.Combine(target, "identity.txt");
+        await File.WriteAllTextAsync(filePath, "synthetic identity fixture");
+        using var repository = new FileRepository(_dbPath);
+        var vm = CreateViewModel(new NormalScanner(new WindowsFileIdentityProvider()), repository, target);
+        await vm.LastViewOperationTask;
+
+        await vm.StartScanAsync();
+
+        var item = Assert.Single(await repository.GetFilesByDirectoryAsync(target));
+        Assert.True(FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId).HasValue);
     }
 
     [Fact]
@@ -290,6 +363,8 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.Equal(ScanState.Failed, deniedVm.ScanState);
         Assert.Contains("没有可用结果", deniedVm.StatusMessage);
         Assert.True(deniedVm.ScanReadErrorCount >= 1);
+        Assert.True(deniedVm.HasScanReadErrors);
+        Assert.NotEmpty(deniedVm.ScanReadErrorDetails);
 
         var fatalVm = CreateViewModel(new NormalScanner(
             _ => throw new InvalidOperationException("synthetic fatal failure"),
@@ -432,17 +507,22 @@ public sealed class MainViewModelScanTests : IDisposable
             IProgress<ScanProgressReport>? progress = null,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            var details = Enumerable.Range(0, checked((int)readErrorCount))
+                .Select(index => new ScanReadErrorDetail(Path.Combine(rootPath, $"denied-{index}.tmp"),
+                    "AccessDenied", "synthetic access denied", "无需提升权限；检查读取权限。"))
+                .ToArray();
             progress?.Report(new ScanProgressReport(rootPath, 0, 1, 0,
-                $"扫描不完整：已遇到 {readErrorCount} 项读取错误。", readErrorCount, 0));
+                $"扫描不完整：已遇到 {readErrorCount} 次可恢复读取失败事件。", readErrorCount, 0,
+                ReadErrorDetails: details));
             foreach (var item in items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 yield return item;
             }
             await Task.Yield();
-            throw new IncompleteScanException($"扫描不完整：遇到 {readErrorCount} 项读取错误。",
+            throw new IncompleteScanException($"扫描不完整：遇到 {readErrorCount} 次可恢复读取失败事件。",
                 new UnauthorizedAccessException("synthetic unreadable branch"), readErrorCount,
-                items.Count, items.Count, 1, items.Sum(item => item.Size));
+                items.Count, items.Count, 1, items.Sum(item => item.Size), details);
         }
     }
 
@@ -597,8 +677,20 @@ public sealed class MainViewModelScanTests : IDisposable
 
     private sealed class NullQuarantineService : IQuarantineService
     {
+        public List<string> QuarantinedPaths { get; } = new();
+        public Task<FileObjectIdentity> GetCurrentIdentityAsync(string fullPath, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FileObjectIdentity(1, new string('A', 32)));
+        public Task<QuarantineOutcome> QuarantineAsync(string fullPath, FileObjectIdentity expectedIdentity,
+            CancellationToken cancellationToken = default)
+        {
+            QuarantinedPaths.Add(fullPath);
+            return Task.FromResult(new QuarantineOutcome(QuarantineStatus.Failed, "unused"));
+        }
         public Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default)
-            => Task.FromResult(new QuarantineOutcome(QuarantineStatus.Failed, "unused"));
+        {
+            QuarantinedPaths.Add(fullPath);
+            return Task.FromResult(new QuarantineOutcome(QuarantineStatus.Failed, "unused"));
+        }
         public Task<QuarantineOutcome> RestoreAsync(string id, CancellationToken cancellationToken = default)
             => Task.FromResult(new QuarantineOutcome(QuarantineStatus.Failed, "unused"));
         public Task<IReadOnlyList<QuarantineItem>> GetItemsAsync(bool includeRestored = false, CancellationToken cancellationToken = default)

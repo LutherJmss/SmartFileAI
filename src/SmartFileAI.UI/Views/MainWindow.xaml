@@ -72,8 +72,8 @@
                 <!-- 指挥台第二层：扫描范围遥测栏 + 动作控制 + 等宽计数仪表 -->
                 <Grid Grid.Row="1" Margin="18,14,18,14">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" MinWidth="360" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" MinWidth="300" />
+                        <ColumnDefinition Width="480" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -167,7 +167,10 @@
                     <!-- 当前绝对路径（高对比等宽字） -->
                     <Grid Grid.Row="1" Margin="0,2,20,4">
                         <TextBox Text="{Binding ScopeDisplayPath, Mode=OneWay}" Style="{StaticResource DeckSelectableText}"
-                                 FontSize="15.5" FontWeight="SemiBold"
+                                 TextWrapping="NoWrap" Height="28" MinHeight="28" MaxHeight="28"
+                                 VerticalContentAlignment="Center"
+                                 FontSize="15.5" FontWeight="SemiBold" ToolTip="{Binding ScopeDisplayPath}"
+                                 ToolTipService.IsEnabled="True" ToolTipService.InitialShowDelay="300" ToolTipService.ShowDuration="30000"
                                  AutomationProperties.AutomationId="ScanScopePath" AutomationProperties.Name="当前扫描范围"
                                  Visibility="{Binding HasScopePath, Converter={StaticResource BoolToVisConverter}}" />
                         <TextBlock Text="（请在左侧目录树中选择扫描范围）" FontSize="14" Foreground="{StaticResource DeckTextMutedBrush}"
@@ -185,6 +188,8 @@
                                      Visibility="{Binding IsScanning, Converter={StaticResource BoolToVisConverter}}"
                                      AutomationProperties.Name="扫描进度" />
                         <TextBlock Text="{Binding StatusMessage}" FontSize="12" TextWrapping="Wrap"
+                                   ToolTip="{Binding StatusMessage}" ToolTipService.IsEnabled="True"
+                                   ToolTipService.InitialShowDelay="300" ToolTipService.ShowDuration="30000"
                                    AutomationProperties.AutomationId="StatusMessage">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
@@ -194,9 +199,14 @@
                         </TextBlock>
                     </StackPanel>
 
-                    <!-- 右侧：主扫描操作 + 精密遥测计数块 -->
-                    <StackPanel Grid.Row="0" Grid.RowSpan="4" Grid.Column="1" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,12">
+                    <!-- 右侧：扫描控制与有界遥测卡 -->
+                    <Grid Grid.Row="0" Grid.RowSpan="4" Grid.Column="1" MaxWidth="480" HorizontalAlignment="Stretch">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,8">
                             <Button Content="03 · 开始扫描" Command="{Binding StartScanCommand}" Style="{StaticResource DeckPrimaryButton}"
                                     MinWidth="122" Height="34" Margin="0,0,8,0"
                                     AutomationProperties.AutomationId="StartScanButton" AutomationProperties.Name="开始扫描"
@@ -206,52 +216,85 @@
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource DeckGhostButton}">
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsScanning}" Value="False">
-                                                <Setter Property="IsEnabled" Value="False" />
-                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsScanning}" Value="False"><Setter Property="IsEnabled" Value="False" /></DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </Button.Style>
                             </Button>
                         </StackPanel>
-
-                        <!-- 遥测数据卡 -->
-                        <Border Background="{StaticResource DeckSurfaceBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
-                                BorderThickness="1" CornerRadius="4" Padding="14,8">
+                        <Border Grid.Row="1" Background="{StaticResource DeckSurfaceBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
+                                BorderThickness="1" CornerRadius="4" Padding="12,7">
                             <StackPanel>
+                                <TextBlock Text="扫描发现（FILES / DIRS / SIZE）" Style="{StaticResource DeckLabelText}" Margin="0,0,0,5" />
+
                                 <TextBlock Text="{Binding ScanMetricsLabel}" Style="{StaticResource DeckLabelText}"
-                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding ScanMetricsLabel}"
-                                           AutomationProperties.AutomationId="ScanMetricsSource" Margin="0,0,0,6" />
-                                <TextBlock Text="扫描发现（非索引写入量）" Style="{StaticResource DeckLabelText}" Margin="0,0,0,4" />
-                                <StackPanel Orientation="Horizontal">
-                                    <StackPanel Margin="0,0,20,0" MinWidth="56">
+                                           ToolTip="{Binding ScanMetricsLabel}" ToolTipService.IsEnabled="True"
+                                           ToolTipService.InitialShowDelay="300" ToolTipService.ShowDuration="30000"
+                                           TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="ScanMetricsSource"
+                                           Margin="0,0,0,5" />
+
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" HorizontalAlignment="Left">
                                         <TextBlock Text="FILES" Style="{StaticResource DeckLabelText}" />
                                         <TextBlock Text="{Binding ScannedFileCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
-                                                   Foreground="{StaticResource DeckSuccessTextBrush}" AutomationProperties.AutomationId="ScannedFileCount" />
+                                                   ToolTip="扫描器本次发现的文件数，不代表已成功写入索引数。"
+                                                   ToolTipService.IsEnabled="True" ToolTipService.InitialShowDelay="300"
+                                                   ToolTipService.ShowDuration="30000" Foreground="{StaticResource DeckSuccessTextBrush}"
+                                                   AutomationProperties.AutomationId="ScannedFileCount" />
                                     </StackPanel>
-                                    <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
-                                    <StackPanel Margin="0,0,20,0" MinWidth="56">
-                                        <TextBlock Text="DIRS" Style="{StaticResource DeckLabelText}" />
+                                    <StackPanel Grid.Column="1" HorizontalAlignment="Center">
+                                        <TextBlock Text="DIRS · 含根目录" Style="{StaticResource DeckLabelText}" />
                                         <TextBlock Text="{Binding ScannedDirCount, StringFormat={}{0:N0}}" Style="{StaticResource DeckMetricValueText}"
                                                    Foreground="{StaticResource CyanBrush}" AutomationProperties.AutomationId="ScannedDirCount" />
                                     </StackPanel>
-                                    <Border Width="1" Background="{StaticResource DeckBorderBrush}" Margin="0,2,20,2" />
-                                    <StackPanel MinWidth="72">
+                                    <StackPanel Grid.Column="2" HorizontalAlignment="Right">
                                         <TextBlock Text="SIZE" Style="{StaticResource DeckLabelText}" />
                                         <TextBlock Text="{Binding ScannedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
                                                    Foreground="{StaticResource DeckWarningTextBrush}" AutomationProperties.AutomationId="ScannedTotalBytes" />
                                     </StackPanel>
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                                    <TextBlock Text="已写入索引：" Style="{StaticResource DeckLabelText}" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding IndexedFileCount, StringFormat='{}{0:N0} 文件'}" Style="{StaticResource DeckMetricValueText}"
-                                               AutomationProperties.AutomationId="IndexedFileCount" Margin="0,0,10,0" />
-                                    <TextBlock Text="{Binding IndexedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
-                                               AutomationProperties.AutomationId="IndexedTotalBytes" />
-                                </StackPanel>
+                                </Grid>
+                                <Border BorderBrush="{StaticResource DeckBorderBrush}" BorderThickness="0,1,0,0" Margin="0,5,0,4" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="已提交 · FILES" Style="{StaticResource DeckLabelText}" Margin="0,0,8,0" />
+                                        <TextBlock Text="{Binding IndexedFileCount, StringFormat='{}{0:N0}'}" Style="{StaticResource DeckMetricValueText}"
+                                                   AutomationProperties.AutomationId="IndexedFileCount" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <TextBlock Text="SIZE" Style="{StaticResource DeckLabelText}" Margin="0,0,8,0" />
+                                        <TextBlock Text="{Binding IndexedTotalBytes, Converter={StaticResource FileSizeConverter}}" Style="{StaticResource DeckMetricValueText}"
+                                                   AutomationProperties.AutomationId="IndexedTotalBytes" />
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
                         </Border>
-                    </StackPanel>
+                        <StackPanel Grid.Row="2" Margin="0,5,0,0">
+                            <Button Content="查看读取失败详情" Command="{Binding ToggleScanReadErrorDetailsCommand}"
+                                    Visibility="{Binding HasScanReadErrors, Converter={StaticResource BoolToVisConverter}}"
+                                    AutomationProperties.AutomationId="ScanReadErrorDetailsButton" HorizontalAlignment="Left" />
+                                    <TextBlock Text="{Binding OmittedScanReadErrorDetailText}" Style="{StaticResource DeckLabelText}"
+                                       Visibility="{Binding HasOmittedScanReadErrorDetails, Converter={StaticResource BoolToVisConverter}}"
+                                       TextWrapping="Wrap" />
+
+                            <ItemsControl ItemsSource="{Binding ScanReadErrorDetails}"
+                                          Visibility="{Binding IsScanReadErrorDetailsExpanded, Converter={StaticResource BoolToVisConverter}}"
+                                          MaxHeight="110" AutomationProperties.AutomationId="ScanReadErrorDetails">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,2,0,2">
+                                            <TextBlock Text="{Binding Path}" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Category}" Style="{StaticResource DeckLabelText}" />
+                                            <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding SuggestedAction}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Grid>
                 </Grid>
             </Grid>
         </Border>
@@ -364,8 +407,9 @@
                         </DockPanel>
                         <TextBlock Grid.Row="1" Text="{Binding FileListSourceHint}" FontSize="10.5"
                                    Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis"
-                                   ToolTip="{Binding FileListSourceHint}" AutomationProperties.AutomationId="FileListSourceHint"
-                                   Margin="0,0,0,6" />
+                                   ToolTip="{Binding FileListSourceHint}" ToolTipService.IsEnabled="True"
+                                   ToolTipService.InitialShowDelay="300" ToolTipService.ShowDuration="30000"
+                                   AutomationProperties.AutomationId="FileListSourceHint" Margin="0,0,0,6" />
                         <Grid Grid.Row="2">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" MinWidth="120" />

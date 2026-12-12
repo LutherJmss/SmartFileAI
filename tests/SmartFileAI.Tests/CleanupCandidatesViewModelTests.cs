@@ -7,6 +7,7 @@ using SmartFileAI.Core.Models.Enums;
 using SmartFileAI.Database;
 using SmartFileAI.FileOperations;
 using SmartFileAI.FileOperations.Cleanup;
+using SmartFileAI.FileOperations.Quarantine;
 using SmartFileAI.UI.Services;
 using SmartFileAI.UI.ViewModels;
 using Xunit;
@@ -108,6 +109,58 @@ public sealed class CleanupCandidatesViewModelTests
         var vm = Create(reader, analyzer); vm.InitializeScope(@"D:\Docs"); await vm.StartAnalysisAsync();
         Assert.Equal(5000, vm.Candidates.Count); Assert.Equal(5000, analyzer.Calls);
         Assert.Equal(20, reader.Calls); Assert.True(vm.IsPartial);
+    }
+
+    [Fact]
+    public async Task ReplacedStaleIndexItem_DoesNotBecomeSelectedOrActionableCandidate()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"SmartFileAI_StaleIndex_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        string path = Path.Combine(root, "old.tmp");
+        File.WriteAllText(path, "file A");
+        DateTime modifiedUtc = DateTime.UtcNow.AddDays(-10);
+        File.SetLastWriteTimeUtc(path, modifiedUtc);
+        var identityA = new WindowsFileIdentityProvider().GetCurrentIdentity(path);
+        string dbPath = Path.Combine(root, "stale-index.db");
+        try
+        {
+            using var repository = new FileRepository(dbPath);
+            using var context = new SmartFileAIDbContext(dbPath);
+            await context.InitializeDatabaseAsync();
+            await repository.BulkInsertOrUpdateAsync(new[]
+            {
+                new FileItem
+                {
+                    Name = "old.tmp", FullPath = path, ParentPath = root, IsDirectory = false,
+                    Size = 6, Extension = ".tmp", CreatedTime = DateTime.UtcNow,
+                    ModifiedTime = modifiedUtc, VolumeSerial = identityA.VolumeSerialHex, FileId = identityA.FileIdHex
+                }
+            });
+            File.Delete(path);
+            File.WriteAllText(path, "file B");
+            File.SetLastWriteTimeUtc(path, modifiedUtc);
+            var identityB = new WindowsFileIdentityProvider().GetCurrentIdentity(path);
+            Assert.False(identityA.IsSameObject(identityB));
+
+            var vm = new CleanupCandidatesViewModel(
+                new SqliteCleanupIndexReader(dbPath),
+                new RuleBasedCleanupAnalyzer(),
+                new ImmediateScheduler(),
+                CleanupCandidatesViewModel.DefaultCandidateLimit,
+                repository);
+            vm.InitializeScope(root);
+            await vm.StartAnalysisAsync();
+
+            var candidate = Assert.Single(vm.Candidates).Candidate;
+            Assert.NotEqual(JunkRiskLevel.Safe, candidate.RiskLevel);
+            Assert.NotEqual(CleanupRecommendation.Recommended, candidate.RecommendedAction);
+            Assert.False(candidate.IsSelected);
+            Assert.DoesNotContain(vm.Candidates, row => row.IsEligibleForSelection);
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     [Fact]
@@ -244,12 +297,14 @@ public sealed class CleanupCandidatesViewModelTests
         {
             string path = Path.Combine(root, "old.tmp"); File.WriteAllText(path, "payload");
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-10));
+            var identity = new WindowsFileIdentityProvider().GetCurrentIdentity(path);
             string dbPath = Path.Combine(root, "index.db");
             await using (var db = new SmartFileAIDbContext(dbPath))
             {
                 await db.InitializeDatabaseAsync();
                 db.Files.Add(new FileItem { Name = "old.tmp", FullPath = path, ParentPath = root, Size = 999,
-                    Extension = ".tmp", ModifiedTime = File.GetLastWriteTimeUtc(path), Attributes = File.GetAttributes(path) });
+                    Extension = ".tmp", ModifiedTime = File.GetLastWriteTimeUtc(path), Attributes = File.GetAttributes(path),
+                    VolumeSerial = identity.VolumeSerialHex, FileId = identity.FileIdHex });
                 await db.SaveChangesAsync();
             }
             var spy = new NoDeletionService();

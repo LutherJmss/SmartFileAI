@@ -129,6 +129,7 @@ public sealed class R6SafetyAndWorkflowTests : IDisposable
 
         string safeFile = Path.Combine(_root, "old.tmp");
         await File.WriteAllTextAsync(safeFile, "temp-bytes");
+        var scanIdentity = new WindowsFileIdentityProvider().GetCurrentIdentity(safeFile);
 
         var item = new FileItem
         {
@@ -138,11 +139,14 @@ public sealed class R6SafetyAndWorkflowTests : IDisposable
             ParentPath = _root,
             Size = 10,
             Extension = ".tmp",
-            ModifiedTime = DateTime.Now.AddDays(-30)
+            ModifiedTime = DateTime.Now.AddDays(-30),
+            VolumeSerial = scanIdentity.VolumeSerialHex,
+            FileId = scanIdentity.FileIdHex
         };
         var candidate = new CleanupCandidate(
             item, JunkCategory.TemporaryFile, JunkRiskLevel.Safe,
-            CleanupRecommendation.Recommended, "临时文件", new[] { "扩展名 .tmp" }, 10, false, true);
+            CleanupRecommendation.Recommended, "临时文件", new[] { "扩展名 .tmp" }, 10, false, true,
+            new AnalyzedObjectIdentity(scanIdentity.VolumeSerialNumber, scanIdentity.FileIdHex));
 
         var reader = new StubIndexReader(new[] { item });
         var analyzer = new StubAnalyzer(candidate);

@@ -8,9 +8,12 @@ public sealed class ScanCancelledException : OperationCanceledException
     public long ScannedDirectoriesCount { get; }
     public long TotalScannedSizeBytes { get; }
     public long ReadErrorCount { get; }
+    public IReadOnlyList<ScanReadErrorDetail> ReadErrorDetails { get; }
+    public long OmittedReadErrorDetailCount { get; }
 
     public ScanCancelledException(CancellationToken cancellationToken, long scannedItemsCount, long scannedFilesCount,
-        long scannedDirectoriesCount, long totalScannedSizeBytes, long readErrorCount)
+        long scannedDirectoriesCount, long totalScannedSizeBytes, long readErrorCount,
+        IReadOnlyList<ScanReadErrorDetail>? readErrorDetails = null, long omittedReadErrorDetailCount = 0)
         : base("The scan was cancelled.", cancellationToken)
     {
         ScannedItemsCount = scannedItemsCount;
@@ -18,5 +21,7 @@ public sealed class ScanCancelledException : OperationCanceledException
         ScannedDirectoriesCount = scannedDirectoriesCount;
         TotalScannedSizeBytes = totalScannedSizeBytes;
         ReadErrorCount = readErrorCount;
+        ReadErrorDetails = Array.AsReadOnly((readErrorDetails ?? Array.Empty<ScanReadErrorDetail>()).ToArray());
+        OmittedReadErrorDetailCount = omittedReadErrorDetailCount;
     }
 }

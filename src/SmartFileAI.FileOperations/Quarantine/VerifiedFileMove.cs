@@ -40,6 +40,7 @@ internal sealed class VerifiedFileMove : IDisposable
     public long Size { get; private set; }
     public string Sha256 { get; private set; } = string.Empty;
     public bool ContentRead { get; private set; }
+    public FileObjectIdentity GetIdentity() => Identity ?? throw new MoveRejectedException("无法取得有效文件对象标识。");
 
     /// <summary>Path the object is expected to occupy after the rename.</summary>
     public string ExpectedFinalPath { get; private set; } = string.Empty;

@@ -16,21 +16,31 @@ public sealed class NormalScanner : IFileScanner
     private readonly Func<DirectoryInfo, IEnumerable<DirectoryInfo>> _enumerateDirectories;
     private readonly Func<DirectoryInfo, IEnumerable<FileInfo>> _enumerateFiles;
     private readonly Func<FileSystemInfo, FileAttributes> _readAttributes;
+    private readonly Func<FileInfo, FileObjectIdentity?> _readIdentity;
 
-    public NormalScanner() : this(directory => directory.EnumerateDirectories(),
-        directory => directory.EnumerateFiles(), entry => entry.Attributes) { }
+    public NormalScanner(IScanIdentityReader? identityReader = null) : this(directory => directory.EnumerateDirectories(),
+        directory => directory.EnumerateFiles(), entry => entry.Attributes,
+        identityReader is null ? _ => null : file => identityReader.TryReadIdentity(file)) { }
 
     // Narrow IO seam for deterministic failure tests; the public scanner API and production IO stay unchanged.
     internal NormalScanner(Func<DirectoryInfo, IEnumerable<DirectoryInfo>> enumerateDirectories,
         Func<DirectoryInfo, IEnumerable<FileInfo>> enumerateFiles,
         Func<FileSystemInfo, FileAttributes> readAttributes)
+        : this(enumerateDirectories, enumerateFiles, readAttributes, _ => null) { }
+
+    internal NormalScanner(Func<DirectoryInfo, IEnumerable<DirectoryInfo>> enumerateDirectories,
+        Func<DirectoryInfo, IEnumerable<FileInfo>> enumerateFiles,
+        Func<FileSystemInfo, FileAttributes> readAttributes,
+        Func<FileInfo, FileObjectIdentity?> readIdentity)
     {
         ArgumentNullException.ThrowIfNull(enumerateDirectories);
         ArgumentNullException.ThrowIfNull(enumerateFiles);
         ArgumentNullException.ThrowIfNull(readAttributes);
+        ArgumentNullException.ThrowIfNull(readIdentity);
         _enumerateDirectories = enumerateDirectories;
         _enumerateFiles = enumerateFiles;
         _readAttributes = readAttributes;
+        _readIdentity = readIdentity;
     }
 
     public async IAsyncEnumerable<FileItem> ScanDirectoryAsync(
@@ -60,7 +70,10 @@ public sealed class NormalScanner : IFileScanner
         long scannedFiles = 0;
         long scannedDirs = 0;
         long totalSize = 0;
+        const int ReadErrorDetailLimit = 100;
         long warningCount = 0;
+        long omittedReadErrorDetailCount = 0;
+        var readErrorDetails = new List<ScanReadErrorDetail>(ReadErrorDetailLimit);
         Exception? firstFailure = null;
         string lastScannedDirectory = normalizedRoot;
         DateTime lastReport = DateTime.UtcNow;
@@ -68,7 +81,8 @@ public sealed class NormalScanner : IFileScanner
 
         ScanProgressReport CreateProgressReport(string path)
             => new(path, scannedFiles, scannedDirs, totalSize,
-                warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 项读取错误。", warningCount, scannedItems);
+                warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 次可恢复读取失败事件。", warningCount, scannedItems,
+                ReadErrorDetails: readErrorDetails.ToArray(), OmittedReadErrorDetailCount: omittedReadErrorDetailCount);
 
         void ObserveCurrentProgress(string path)
         {
@@ -95,11 +109,21 @@ public sealed class NormalScanner : IFileScanner
 
         void Warn(string path, Exception failure)
         {
+            string normalizedPath;
+            try { normalizedPath = Path.GetFullPath(path); }
+            catch { normalizedPath = path; }
             warningCount++;
             firstFailure ??= failure;
             lastScannedDirectory = path;
-            var report = new ScanProgressReport(path, scannedFiles, scannedDirs, totalSize,
-                $"{failure.GetType().Name}: {failure.Message}（扫描不完整）", warningCount, scannedItems);
+            if (readErrorDetails.Count < ReadErrorDetailLimit)
+                readErrorDetails.Add(new ScanReadErrorDetail(normalizedPath, GetFailureCategory(failure), failure.Message,
+                    GetSuggestedAction(failure)));
+            else
+                omittedReadErrorDetailCount++;
+            var report = CreateProgressReport(path) with
+            {
+                WarningMessage = $"{failure.GetType().Name}: {failure.Message}（扫描不完整）"
+            };
             lastReport = DateTime.UtcNow;
             lastReported = report;
             progress?.Report(report);
@@ -117,7 +141,8 @@ public sealed class NormalScanner : IFileScanner
                 && lastReported.ReadErrorCount == warningCount
                 && lastReported.ScannedItemsCount == scannedItems;
             if (!latestReportHasCurrentCounters) ReportTerminalProgress();
-            throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount);
+            throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount,
+                readErrorDetails, omittedReadErrorDetailCount);
         }
 
         while (stack.Count > 0)
@@ -199,6 +224,7 @@ public sealed class NormalScanner : IFileScanner
                 try
                 {
                     long size = fileInfo.Length;
+                    FileObjectIdentity? identity = ReadIdentityBestEffort(fileInfo);
 
                     item = new FileItem
                     {
@@ -210,7 +236,9 @@ public sealed class NormalScanner : IFileScanner
                         Extension = fileInfo.Extension.ToLowerInvariant(),
                         CreatedTime = fileInfo.CreationTime,
                         ModifiedTime = fileInfo.LastWriteTime,
-                        Attributes = _readAttributes(fileInfo)
+                        Attributes = _readAttributes(fileInfo),
+                        VolumeSerial = identity?.VolumeSerialHex,
+                        FileId = identity?.FileIdHex
                     };
 
                     scannedFiles++;
@@ -242,18 +270,59 @@ public sealed class NormalScanner : IFileScanner
         CheckCancellation();
         if (warningCount > 0)
         {
-            string summary = $"扫描不完整：遇到 {warningCount} 项读取错误；可访问内容已尽力扫描，请检查跳过项后重试。";
-            ReportWarning(progress, normalizedRoot, scannedFiles, scannedDirs, totalSize, summary, warningCount, scannedItems);
+            string summary = $"扫描不完整：遇到 {warningCount} 次可恢复读取失败事件；可访问内容已尽力扫描，请查看详情后重试。";
+            ReportWarning(progress, normalizedRoot, scannedFiles, scannedDirs, totalSize, summary, warningCount, scannedItems,
+                readErrorDetails, omittedReadErrorDetailCount);
             if (cancellationToken.IsCancellationRequested)
-                throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount);
+                throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount,
+                readErrorDetails, omittedReadErrorDetailCount);
             throw new IncompleteScanException(summary, firstFailure, warningCount, scannedItems,
-                scannedFiles, scannedDirs, totalSize);
+                scannedFiles, scannedDirs, totalSize, readErrorDetails, omittedReadErrorDetailCount);
         }
         ReportCurrentProgress(normalizedRoot, force: true);
     }
 
+    private static string GetFailureCategory(Exception failure)
+        => failure switch
+        {
+            UnauthorizedAccessException or SecurityException => "AccessDenied",
+            FileNotFoundException or DirectoryNotFoundException => "NotFound",
+            IOException io when IsSharingConflict(io) => "SharingConflict",
+            PathTooLongException or ArgumentException or NotSupportedException => "InvalidPath",
+            IOException => "IoFailure",
+            _ => failure.GetType().Name
+        };
+
+    private static string GetSuggestedAction(Exception failure)
+        => failure switch
+        {
+            UnauthorizedAccessException or SecurityException => "确认当前账户是否有读取权限；不会自动提升权限或修改 ACL。",
+            FileNotFoundException or DirectoryNotFoundException => "检查文件或目录是否已移动或删除。",
+            IOException io when IsSharingConflict(io) => "关闭占用该目标的程序后重试。",
+            PathTooLongException or ArgumentException or NotSupportedException => "核对路径格式与文件系统路径限制。",
+            _ => "检查目标状态后重试扫描。"
+        };
+
+    private static bool IsSharingConflict(IOException failure)
+    {
+        for (Exception? current = failure; current is not null; current = current.InnerException)
+            if (current is System.ComponentModel.Win32Exception win32 && win32.NativeErrorCode is 32 or 33)
+                return true;
+        return false;
+    }
+
     private static bool IsRecoverableScanFailure(Exception failure)
         => failure is UnauthorizedAccessException or IOException or SecurityException;
+
+    /// <summary>
+    /// Object identity is evidence for later safety checks, not a precondition for indexing: a file whose id
+    /// cannot be read is still indexed, without identity, and does not count as a read-failure event.
+    /// </summary>
+    private FileObjectIdentity? ReadIdentityBestEffort(FileInfo fileInfo)
+    {
+        try { return _readIdentity(fileInfo); }
+        catch (Exception ex) when (IsRecoverableScanFailure(ex)) { return null; }
+    }
 
     private static IEnumerable<T> EnumerateSafely<T>(Func<IEnumerable<T>> enumerate,
         Action<Exception> reportFailure, Action reportTerminal, Action checkCancellation, CancellationToken cancellationToken)
@@ -312,8 +381,10 @@ public sealed class NormalScanner : IFileScanner
     }
 
     private static void ReportWarning(IProgress<ScanProgressReport>? progress, string path, long files, long dirs, long bytes,
-        string warning, long errorCount, long itemCount)
-        => progress?.Report(new ScanProgressReport(path, files, dirs, bytes, warning, errorCount, itemCount));
+        string warning, long errorCount, long itemCount, IReadOnlyList<ScanReadErrorDetail> details,
+        long omittedDetailCount)
+        => progress?.Report(new ScanProgressReport(path, files, dirs, bytes, warning, errorCount, itemCount,
+            ReadErrorDetails: details.ToArray(), OmittedReadErrorDetailCount: omittedDetailCount));
 
     private static string NormalizePath(string path) => Path.GetFullPath(path);
 

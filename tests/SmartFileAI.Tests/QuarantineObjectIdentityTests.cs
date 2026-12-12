@@ -235,6 +235,25 @@ public sealed class QuarantineObjectIdentityTests : IDisposable
     }
 
     [Fact]
+    public async Task Quarantine_RejectsObjectReplacedSinceCandidateAnalysis()
+    {
+        string path = CreateFile("stale-candidate.tmp", "candidate A");
+        FileObjectIdentity analyzed = IdentityOf(path);
+        string replacement = CreateFile("replacement.tmp", "different B");
+        File.Move(replacement, path, overwrite: true);
+        FileObjectIdentity current = IdentityOf(path);
+        Assert.False(analyzed.IsSameObject(current));
+
+        var outcome = await NewService().QuarantineAsync(path, analyzed);
+
+        Assert.Equal(QuarantineStatus.Failed, outcome.Status);
+        Assert.Contains("对象已变化", outcome.Message);
+        Assert.Equal("different B", await File.ReadAllTextAsync(path));
+        Assert.Empty(await _quarantine.GetItemsAsync());
+        Assert.Empty(await _files.GetFilesByDirectoryAsync(_root));
+    }
+
+    [Fact]
     public async Task Quarantine_ConcurrentWriteDuringValidation_IsBlockedAndContentUnchanged()
     {
         byte[] content = Encoding.UTF8.GetBytes("write-" + Guid.NewGuid().ToString("N") + new string('x', 300000));

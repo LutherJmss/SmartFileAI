@@ -36,11 +36,14 @@ public partial class App : Application
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IFileRepository>(_ => new FileRepository(_dbPath));
-                services.AddSingleton<IFileScanner, NormalScanner>();
+                services.AddSingleton<IFileScanner>(sp => new NormalScanner(sp.GetRequiredService<IScanIdentityReader>()));
                 services.AddSingleton<IFileOperationService>(sp =>
                     new FileOperationService(sp.GetRequiredService<IFileRepository>(), allowDestructiveOperations: false));
                 services.AddSingleton<IQuarantineRepository>(_ => new QuarantineRepository(_dbPath));
                 services.AddSingleton<IQuarantineDirectoryProvider, VolumeQuarantineDirectoryProvider>();
+                services.AddSingleton<WindowsFileIdentityProvider>();
+                services.AddSingleton<IFileIdentityProvider>(sp => sp.GetRequiredService<WindowsFileIdentityProvider>());
+                services.AddSingleton<IScanIdentityReader>(sp => sp.GetRequiredService<WindowsFileIdentityProvider>());
                 // No fault or probe hook is injected here: both default to no-ops. Real-process fault
                 // injection lives in the separate tests/SmartFileAI.QuarantineFaultHost project.
                 services.AddSingleton<IQuarantineService>(sp => new QuarantineService(
@@ -59,7 +62,8 @@ public partial class App : Application
                     sp.GetRequiredService<IFileScanner>(),
                     sp.GetRequiredService<IFileRepository>(),
                     sp.GetRequiredService<IQuarantineService>(),
-                    sp.GetRequiredService<IMainUiInteraction>()));
+                    sp.GetRequiredService<IMainUiInteraction>(),
+                    identityProvider: sp.GetRequiredService<IFileIdentityProvider>()));
                 services.AddSingleton<MainWindow>();
             })
             .Build();

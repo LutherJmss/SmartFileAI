@@ -353,11 +353,14 @@ public sealed class NormalScannerTests : IDisposable
             reports.Add(report);
             if (report.WarningMessage?.StartsWith("扫描不完整：遇到", StringComparison.Ordinal) == true) cts.Cancel();
         });
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        var cancelled = await Assert.ThrowsAsync<ScanCancelledException>(async () =>
         {
             await foreach (var _ in scanner.ScanDirectoryAsync(_root, progress, cts.Token)) { }
         });
         Assert.True(cts.IsCancellationRequested);
+        Assert.Equal(1, cancelled.ReadErrorCount);
+        Assert.Single(cancelled.ReadErrorDetails);
+        Assert.Equal(0, cancelled.OmittedReadErrorDetailCount);
         Assert.Contains("扫描不完整：遇到", reports[^1].WarningMessage!);
         Assert.Equal(1, reports[^1].ReadErrorCount);
         Assert.All(reports, report => Assert.NotNull(report.WarningMessage));
@@ -386,6 +389,67 @@ public sealed class NormalScannerTests : IDisposable
         try { Assert.True(await iterator.MoveNextAsync()); Assert.Equal(path, iterator.Current.FullPath); }
         finally { await iterator.DisposeAsync(); }
         Assert.Equal(1, stream.DisposeCalls); Assert.Empty(reports); Assert.True(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task RecoverableFailures_CountFailureEventsAndKeepBoundedPathDetails()
+    {
+        string denied = Path.Combine(_root, "denied");
+        Directory.CreateDirectory(denied);
+        await File.WriteAllTextAsync(Path.Combine(denied, "blocked.txt"), "synthetic");
+        int deniedPathCalls = 0;
+        var scanner = CreateScanner(
+            directories: dir => string.Equals(dir.FullName, _root, StringComparison.OrdinalIgnoreCase)
+                ? dir.EnumerateDirectories()
+                : string.Equals(dir.FullName, denied, StringComparison.OrdinalIgnoreCase)
+                    ? throw new UnauthorizedAccessException("synthetic access denial") : dir.EnumerateDirectories(),
+            files: dir =>
+            {
+                if (string.Equals(dir.FullName, denied, StringComparison.OrdinalIgnoreCase))
+                {
+                    deniedPathCalls++;
+                    throw new UnauthorizedAccessException("synthetic access denial");
+                }
+                return dir.EnumerateFiles();
+            });
+        var reports = new List<ScanProgressReport>();
+        var error = await Assert.ThrowsAsync<IncompleteScanException>(() =>
+            CollectAsync(scanner, _root, new List<FileItem>(), reports));
+
+        Assert.Equal(2, error.ReadErrorCount); // Directory enumeration and file enumeration are separate failure events.
+        Assert.Equal(2, error.ReadErrorDetails.Count);
+        Assert.Equal(2, error.ReadErrorDetails.Count(detail => string.Equals(detail.Path, denied, StringComparison.OrdinalIgnoreCase)));
+        var terminalReport = reports[^1];
+        Assert.Equal(error.ReadErrorCount, terminalReport.ReadErrorCount);
+        Assert.Equal(error.ReadErrorDetails.ToArray(), terminalReport.ReadErrorDetails!.ToArray());
+        Assert.Equal(error.OmittedReadErrorDetailCount, terminalReport.OmittedReadErrorDetailCount);
+        Assert.All(error.ReadErrorDetails, detail =>
+        {
+            Assert.Equal("AccessDenied", detail.Category);
+            Assert.Contains("权限", detail.SuggestedAction);
+        });
+        Assert.Equal(0, error.OmittedReadErrorDetailCount);
+        Assert.Contains("2 次可恢复读取失败事件", error.Message);
+    }
+
+    [Fact]
+    public async Task IncompleteScan_DetailsAreCappedAtOneHundred()
+    {
+        string root = Path.Combine(_root, "capped-details");
+        Directory.CreateDirectory(root);
+        for (int index = 0; index < 120; index++) Directory.CreateDirectory(Path.Combine(root, $"child-{index:D3}"));
+        var scanner = CreateScanner(directories: dir =>
+        {
+            if (string.Equals(dir.FullName, root, StringComparison.OrdinalIgnoreCase))
+                return dir.EnumerateDirectories();
+            throw new UnauthorizedAccessException("synthetic child access denial");
+        });
+        var error = await Assert.ThrowsAsync<IncompleteScanException>(() => CollectAsync(scanner, root,
+            new List<FileItem>(), new List<ScanProgressReport>()));
+
+        Assert.Equal(120, error.ReadErrorCount);
+        Assert.Equal(100, error.ReadErrorDetails.Count);
+        Assert.Equal(20, error.OmittedReadErrorDetailCount);
     }
 
     [Fact]
@@ -451,12 +515,15 @@ public sealed class NormalScannerTests : IDisposable
     }
 
     private Task CollectAsync(NormalScanner scanner, List<FileItem> results, List<ScanProgressReport> reports,
-        CancellationToken token = default) => CollectCoreAsync(scanner, results, new InlineProgress<ScanProgressReport>(reports.Add), token);
+        CancellationToken token = default) => CollectCoreAsync(scanner, _root, results, new InlineProgress<ScanProgressReport>(reports.Add), token);
 
-    private async Task CollectCoreAsync(NormalScanner scanner, List<FileItem> results, IProgress<ScanProgressReport> progress,
+    private static Task CollectAsync(NormalScanner scanner, string root, List<FileItem> results, List<ScanProgressReport> reports)
+        => CollectCoreAsync(scanner, root, results, new InlineProgress<ScanProgressReport>(reports.Add), CancellationToken.None);
+
+    private static async Task CollectCoreAsync(NormalScanner scanner, string root, List<FileItem> results, IProgress<ScanProgressReport> progress,
         CancellationToken token)
     {
-        await foreach (var item in scanner.ScanDirectoryAsync(_root, progress, token)) results.Add(item);
+        await foreach (var item in scanner.ScanDirectoryAsync(root, progress, token)) results.Add(item);
     }
 
     private static NormalScanner CreateScanner(Func<DirectoryInfo, IEnumerable<DirectoryInfo>>? directories = null,
@@ -491,6 +558,26 @@ public sealed class NormalScannerTests : IDisposable
             public void Reset() => throw new NotSupportedException();
             public void Dispose() { owner.DisposeCalls++; if (stage == "Dispose") throw failure; }
         }
+    }
+
+    [Fact]
+    public async Task IdentityReadFailure_KeepsFileAndIsNotAReadFailureEvent()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "open-elsewhere.log"), "payload");
+        var reports = new List<ScanProgressReport>();
+        var scanner = new NormalScanner(d => d.EnumerateDirectories(), d => d.EnumerateFiles(),
+            info => info.Attributes, _ => throw new IOException("identity unavailable"));
+
+        var items = new List<FileItem>();
+        await foreach (var item in scanner.ScanDirectoryAsync(_root, new InlineProgress<ScanProgressReport>(reports.Add)))
+            items.Add(item);
+
+        FileItem scanned = Assert.Single(items, x => !x.IsDirectory);
+        Assert.Equal(7, scanned.Size);
+        Assert.Null(scanned.VolumeSerial);
+        Assert.Null(scanned.FileId);
+        Assert.Equal(0, reports[^1].ReadErrorCount);
+        Assert.True(reports[^1].ReadErrorDetails is not { Count: > 0 });
     }
 
     private sealed class InlineProgress<T>(Action<T> callback) : IProgress<T> { public void Report(T value) => callback(value); }

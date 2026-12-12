@@ -72,10 +72,30 @@ public sealed class QuarantineService : IQuarantineService
 
     private static void NoOp(string point) { }
 
-    public async Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default)
+    public Task<FileObjectIdentity> GetCurrentIdentityAsync(string fullPath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var move = VerifiedFileMove.Open(_fileSystem, Path.GetFullPath(fullPath), requireIdentity: true);
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = move.Identity is { IsValid: true } value
+            ? value
+            : throw new MoveRejectedException("无法取得有效文件对象标识。");
+        return Task.FromResult(identity);
+    }
+
+    public Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default)
+        => QuarantineAsyncCore(fullPath, expectedIdentity: null, cancellationToken);
+
+    public Task<QuarantineOutcome> QuarantineAsync(string fullPath, FileObjectIdentity expectedIdentity,
+        CancellationToken cancellationToken = default)
+        => QuarantineAsyncCore(fullPath, expectedIdentity, cancellationToken);
+
+    private async Task<QuarantineOutcome> QuarantineAsyncCore(string fullPath, FileObjectIdentity? expectedIdentity,
+        CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
-        try { return await QuarantineCoreAsync(fullPath, cancellationToken); }
+        try { return await QuarantineCoreAsync(fullPath, expectedIdentity, cancellationToken); }
         finally { _gate.Release(); }
     }
 
@@ -96,7 +116,7 @@ public sealed class QuarantineService : IQuarantineService
     public Task<IReadOnlyList<QuarantineItem>> GetItemsAsync(bool includeRestored = false, CancellationToken cancellationToken = default)
         => _quarantine.GetItemsAsync(includeRestored, cancellationToken);
 
-    private async Task<QuarantineOutcome> QuarantineCoreAsync(string fullPath, CancellationToken ct)
+    private async Task<QuarantineOutcome> QuarantineCoreAsync(string fullPath, FileObjectIdentity? expectedIdentity, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(fullPath))
             return new QuarantineOutcome(QuarantineStatus.Failed, "路径为空。");
@@ -137,6 +157,12 @@ public sealed class QuarantineService : IQuarantineService
 
         using (move)
         {
+            if (expectedIdentity is { } expected && (!expected.IsValid
+                || move.Identity is not { IsValid: true } actualIdentity
+                || !actualIdentity.IsSameObject(expected)))
+                return new QuarantineOutcome(QuarantineStatus.Failed,
+                    "确认后文件对象已变化，未移入隔离区；请重新分析并确认。", null);
+
             _probeHook(ProbeQuarantineSourceLocked);
 
             try { move.ReadContent(); }

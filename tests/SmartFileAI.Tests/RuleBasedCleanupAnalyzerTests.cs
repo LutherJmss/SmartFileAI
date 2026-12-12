@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using SmartFileAI.Core.Interfaces;
+using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Cleanup;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
@@ -13,10 +14,14 @@ public sealed class RuleBasedCleanupAnalyzerTests : IDisposable
 {
     private static readonly DateTime Reference = new(2025, 2, 1, 12, 0, 0, DateTimeKind.Utc);
     private readonly string _root = Path.Combine(Path.GetTempPath(), "SmartFileAI_Cleanup_" + Guid.NewGuid().ToString("N"));
-    private readonly RuleBasedCleanupAnalyzer _analyzer = new();
+    private readonly RuleBasedCleanupAnalyzer _analyzer;
     private readonly List<(string Path, bool Directory)> _links = new();
 
-    public RuleBasedCleanupAnalyzerTests() => Directory.CreateDirectory(_root);
+    public RuleBasedCleanupAnalyzerTests()
+    {
+        Directory.CreateDirectory(_root);
+        _analyzer = new RuleBasedCleanupAnalyzer(fileOperationService: null, identityProvider: GetIdentity);
+    }
 
     [Theory]
     [InlineData("old.tmp")]
@@ -32,6 +37,27 @@ public sealed class RuleBasedCleanupAnalyzerTests : IDisposable
         Assert.Equal(7, candidate.ReclaimableBytes);
         Assert.False(candidate.Reversible); // Analysis cannot promise recycle-bin support.
         Assert.False(candidate.RequiresElevation);
+    }
+
+    [Fact]
+    public void IndexedIdentityMismatch_IsInsufficientEvidenceEvenWhenMetadataMatches()
+    {
+        var item = CreateFile("identity-mismatch.tmp", TimeSpan.FromDays(8));
+        item.VolumeSerial = "0000000000000001";
+        item.FileId = new string('B', 32);
+        var candidate = Analyze(item);
+        AssertCandidate(candidate, JunkCategory.TemporaryFile, JunkRiskLevel.Review, CleanupRecommendation.InsufficientEvidence);
+        Assert.Null(candidate.AnalyzedObjectIdentity);
+        Assert.Contains(candidate.Evidence, entry => entry.Contains("IndexedObjectIdentity=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MissingIndexedIdentity_IsInsufficientEvidence()
+    {
+        var item = CreateFile("identity-missing.tmp", TimeSpan.FromDays(8));
+        item.VolumeSerial = null;
+        item.FileId = null;
+        AssertCandidate(Analyze(item), JunkCategory.TemporaryFile, JunkRiskLevel.Review, CleanupRecommendation.InsufficientEvidence);
     }
 
     [Fact]
@@ -280,7 +306,12 @@ public sealed class RuleBasedCleanupAnalyzerTests : IDisposable
         string path = Path.Combine(directory.FullPath, "old.tmp");
         File.WriteAllText(path, "payload");
         File.SetLastWriteTimeUtc(path, Reference.AddDays(-8));
-        var candidate = Analyze(new FileItem { FullPath = path });
+        var candidate = Analyze(new FileItem
+        {
+            Name = "old.tmp", FullPath = path, ParentPath = directory.FullPath, IsDirectory = false,
+            Size = 7, Extension = ".tmp", ModifiedTime = Reference.AddDays(-8),
+            VolumeSerial = "0000000000000001", FileId = new string('A', 32)
+        });
         AssertCandidate(candidate, JunkCategory.TemporaryFile, JunkRiskLevel.Review, CleanupRecommendation.NeedsReview);
         Assert.Contains(candidate.Evidence, entry => entry.Contains("ContextSafety=", StringComparison.Ordinal));
     }
@@ -327,7 +358,7 @@ public sealed class RuleBasedCleanupAnalyzerTests : IDisposable
     {
         var item = CreateFile("unknown-lock.tmp", TimeSpan.FromDays(8));
         var service = new LockProbeSpy { ThrowOnProbe = true };
-        var analyzer = new RuleBasedCleanupAnalyzer(service);
+        var analyzer = new RuleBasedCleanupAnalyzer(service, GetIdentity);
         var candidate = analyzer.Analyze(item, Reference);
         Assert.NotNull(candidate);
         AssertCandidate(candidate, JunkCategory.TemporaryFile, JunkRiskLevel.Review, CleanupRecommendation.InsufficientEvidence);
@@ -341,7 +372,7 @@ public sealed class RuleBasedCleanupAnalyzerTests : IDisposable
         var item = CreateFile("retained.tmp", TimeSpan.FromDays(8));
         var empty = CreateDirectory("retainedDirectory");
         var service = new LockProbeSpy();
-        var analyzer = new RuleBasedCleanupAnalyzer(service);
+        var analyzer = new RuleBasedCleanupAnalyzer(service, GetIdentity);
         DateTime modified = File.GetLastWriteTimeUtc(item.FullPath);
         FileAttributes attributes = File.GetAttributes(item.FullPath);
         Assert.Equal(JunkRiskLevel.Safe, analyzer.Analyze(item, Reference)!.RiskLevel);
@@ -375,6 +406,9 @@ public sealed class RuleBasedCleanupAnalyzerTests : IDisposable
         => Assert.Throws<ArgumentException>(() => _analyzer.Analyze(CreateFile("clock.tmp", TimeSpan.FromDays(8)),
             DateTime.SpecifyKind(Reference, DateTimeKind.Unspecified)));
 
+    private static FileObjectIdentity GetIdentity(string path)
+        => new(1, new string('A', 32));
+
     private CleanupCandidate Analyze(FileItem item)
     {
         var candidate = _analyzer.Analyze(item, Reference);
@@ -403,7 +437,8 @@ public sealed class RuleBasedCleanupAnalyzerTests : IDisposable
         return new FileItem
         {
             Name = name, FullPath = path, ParentPath = _root, Extension = Path.GetExtension(name),
-            Size = 7, ModifiedTime = Reference - age, Attributes = File.GetAttributes(path)
+            Size = 7, ModifiedTime = Reference - age, Attributes = File.GetAttributes(path),
+            VolumeSerial = "0000000000000001", FileId = new string('A', 32)
         };
     }
 

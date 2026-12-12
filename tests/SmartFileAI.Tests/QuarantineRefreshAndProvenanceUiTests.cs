@@ -441,6 +441,11 @@ public sealed class QuarantineRefreshAndProvenanceUiTests : IDisposable
 
     private sealed class CountingQuarantineService(IQuarantineService inner, Metrics m) : IQuarantineService
     {
+        public Task<FileObjectIdentity> GetCurrentIdentityAsync(string fullPath, CancellationToken cancellationToken = default)
+            => inner.GetCurrentIdentityAsync(fullPath, cancellationToken);
+        public Task<QuarantineOutcome> QuarantineAsync(string fullPath, FileObjectIdentity expectedIdentity,
+            CancellationToken cancellationToken = default)
+            => inner.QuarantineAsync(fullPath, expectedIdentity, cancellationToken);
         public Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default)
             => inner.QuarantineAsync(fullPath, cancellationToken);
 
