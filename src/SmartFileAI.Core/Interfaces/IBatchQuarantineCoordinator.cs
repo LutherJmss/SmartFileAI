@@ -12,4 +12,10 @@ public interface IBatchQuarantineCoordinator
         IEnumerable<string> fullPaths,
         IProgress<(int Completed, int Total, string CurrentPath)>? progress = null,
         CancellationToken cancellationToken = default);
+
+    Task<BatchQuarantineReport> QuarantineBatchAsync(
+        IEnumerable<(string FullPath, FileObjectIdentity ExpectedIdentity)> targets,
+        IProgress<(int Completed, int Total, string CurrentPath)>? progress = null,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This coordinator does not support identity-bound quarantine.");
 }

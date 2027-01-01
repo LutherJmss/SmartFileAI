@@ -79,6 +79,7 @@ public sealed class R6SafetyAndWorkflowTests : IDisposable
         var freshSnap = new ScanSnapshotInfo(@"E:\Demo", now.AddMinutes(-15), 10, 100);
         var (freshText, freshStale) = ScanSnapshotInfo.FormatFreshness(freshSnap, now);
         Assert.False(freshStale);
+        Assert.Contains("上次完整扫描", freshText);
         Assert.Contains("15 分钟前", freshText);
 
         var staleSnap = new ScanSnapshotInfo(@"E:\Demo", now.AddHours(-30), 10, 100);
@@ -128,6 +129,7 @@ public sealed class R6SafetyAndWorkflowTests : IDisposable
 
         string safeFile = Path.Combine(_root, "old.tmp");
         await File.WriteAllTextAsync(safeFile, "temp-bytes");
+        var scanIdentity = new WindowsFileIdentityProvider().GetCurrentIdentity(safeFile);
 
         var item = new FileItem
         {
@@ -137,11 +139,14 @@ public sealed class R6SafetyAndWorkflowTests : IDisposable
             ParentPath = _root,
             Size = 10,
             Extension = ".tmp",
-            ModifiedTime = DateTime.Now.AddDays(-30)
+            ModifiedTime = DateTime.Now.AddDays(-30),
+            VolumeSerial = scanIdentity.VolumeSerialHex,
+            FileId = scanIdentity.FileIdHex
         };
         var candidate = new CleanupCandidate(
             item, JunkCategory.TemporaryFile, JunkRiskLevel.Safe,
-            CleanupRecommendation.Recommended, "临时文件", new[] { "扩展名 .tmp" }, 10, false, true);
+            CleanupRecommendation.Recommended, "临时文件", new[] { "扩展名 .tmp" }, 10, false, true,
+            new AnalyzedObjectIdentity(scanIdentity.VolumeSerialNumber, scanIdentity.FileIdHex));
 
         var reader = new StubIndexReader(new[] { item });
         var analyzer = new StubAnalyzer(candidate);
@@ -168,6 +173,88 @@ public sealed class R6SafetyAndWorkflowTests : IDisposable
         Assert.Empty(vmAllow.Candidates);
         Assert.Equal(0, vmAllow.SelectedCount);
         Assert.Contains("释放 0 字节", vmAllow.StatusMessage);
+    }
+
+    [Fact]
+    public async Task R63_CleanupViewModel_BatchQuarantineRejectsSameContentReplacementWithDifferentFileId()
+    {
+        using var fileRepo = new FileRepository(_dbPath);
+        using var qRepo = new QuarantineRepository(_dbPath);
+        var qDir = new TestQuarantineDirectoryProvider(Path.Combine(_root, ".smartfileai-quarantine"));
+        var service = new QuarantineService(qRepo, fileRepo, qDir);
+        var coordinator = new BatchQuarantineCoordinator(service);
+        string path = Path.Combine(_root, "same-content-vm.tmp");
+        byte[] contents = System.Text.Encoding.UTF8.GetBytes("same-content-vm-" + Guid.NewGuid().ToString("N"));
+        await File.WriteAllBytesAsync(path, contents);
+        var analyzedIdentity = new WindowsFileIdentityProvider().GetCurrentIdentity(path);
+        var item = new FileItem
+        {
+            Id = 7,
+            Name = Path.GetFileName(path),
+            FullPath = path,
+            ParentPath = _root,
+            Size = contents.Length,
+            Extension = ".tmp",
+            ModifiedTime = DateTime.UtcNow.AddDays(-30),
+            VolumeSerial = analyzedIdentity.VolumeSerialHex,
+            FileId = analyzedIdentity.FileIdHex
+        };
+        var candidate = new CleanupCandidate(item, JunkCategory.TemporaryFile, JunkRiskLevel.Safe,
+            CleanupRecommendation.Recommended, "临时文件", new[] { "合成旧文件" }, contents.Length, false, true,
+            new AnalyzedObjectIdentity(analyzedIdentity.VolumeSerialNumber, analyzedIdentity.FileIdHex));
+        var vm = new CleanupCandidatesViewModel(new StubIndexReader(new[] { item }), new StubAnalyzer(candidate),
+            new ImmediateUiScheduler(), 100, fileRepo, coordinator, new StubConfirmation(true));
+        vm.InitializeScope(_root);
+        await vm.StartAnalysisAsync();
+        Assert.Equal(1, vm.SelectedCount);
+
+        string replacement = Path.Combine(_root, "same-content-vm-replacement.tmp");
+        await File.WriteAllBytesAsync(replacement, contents);
+        File.Move(replacement, path, overwrite: true);
+        var replacementIdentity = new WindowsFileIdentityProvider().GetCurrentIdentity(path);
+        Assert.Equal(contents.Length, new FileInfo(path).Length);
+        Assert.False(analyzedIdentity.IsSameObject(replacementIdentity));
+        Assert.NotEqual(analyzedIdentity.FileIdHex, replacementIdentity.FileIdHex);
+
+        await vm.QuarantineSelectedAsync();
+
+        Assert.Contains("对象已变化", vm.StatusMessage);
+        Assert.True(File.Exists(path));
+        Assert.Equal(contents, await File.ReadAllBytesAsync(path));
+        Assert.Empty(await service.GetItemsAsync());
+    }
+
+    [Fact]
+    public async Task R63_BatchQuarantine_RejectsSamePathSameContentReplacementWithDifferentFileId()
+    {
+        using var fileRepo = new FileRepository(_dbPath);
+        using var qRepo = new QuarantineRepository(_dbPath);
+        var qDir = new TestQuarantineDirectoryProvider(Path.Combine(_root, ".smartfileai-quarantine"));
+        var service = new QuarantineService(qRepo, fileRepo, qDir);
+        var coordinator = new BatchQuarantineCoordinator(service);
+        string path = Path.Combine(_root, "same-content-batch.tmp");
+        byte[] contents = System.Text.Encoding.UTF8.GetBytes("same-content-batch-" + Guid.NewGuid().ToString("N"));
+        await File.WriteAllBytesAsync(path, contents);
+        var analyzedIdentity = new WindowsFileIdentityProvider().GetCurrentIdentity(path);
+        string replacement = Path.Combine(_root, "replacement.tmp");
+        await File.WriteAllBytesAsync(replacement, contents);
+        File.Move(replacement, path, overwrite: true);
+        var replacementIdentity = new WindowsFileIdentityProvider().GetCurrentIdentity(path);
+
+        Assert.Equal(contents.Length, new FileInfo(path).Length);
+        Assert.Equal(contents, await File.ReadAllBytesAsync(path));
+        Assert.False(analyzedIdentity.IsSameObject(replacementIdentity));
+        Assert.NotEqual(analyzedIdentity.FileIdHex, replacementIdentity.FileIdHex);
+
+        var report = await coordinator.QuarantineBatchAsync(new[] { (path, analyzedIdentity) });
+
+        Assert.Equal(1, report.TotalRequested);
+        Assert.Equal(0, report.SucceededCount);
+        Assert.Equal(1, report.FailedCount);
+        Assert.Contains("对象已变化", Assert.Single(report.Results).Outcome.Message);
+        Assert.True(File.Exists(path));
+        Assert.Equal(contents, await File.ReadAllBytesAsync(path));
+        Assert.Empty(await service.GetItemsAsync());
     }
 
     // ==================== R6.4 Controlled Purge (Red-Line Tests) ====================

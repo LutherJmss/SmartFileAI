@@ -28,9 +28,10 @@ public sealed class QuarantineServiceTests : IDisposable
 
     public QuarantineServiceTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "SmartFileAI_QTest_" + Guid.NewGuid().ToString("N"));
+        string fixtureRoot = Path.GetTempPath();
+        _root = Path.Combine(fixtureRoot, "SmartFileAI_QTest_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
-        _dbPath = Path.Combine(Path.GetTempPath(), "SmartFileAI_QDb_" + Guid.NewGuid().ToString("N") + ".db");
+        _dbPath = Path.Combine(fixtureRoot, "SmartFileAI_QDb_" + Guid.NewGuid().ToString("N") + ".db");
         using var context = new SmartFileAIDbContext(_dbPath);
         context.InitializeDatabaseAsync().GetAwaiter().GetResult();
         _files = new FileRepository(_dbPath);
@@ -394,7 +395,10 @@ VALUES ('C:\\', '2026-01-01', '2026-01-01', 1, 1, 1);";
             }
 
             await using (var context = new SmartFileAIDbContext(oldDb))
+            {
                 await context.InitializeDatabaseAsync();
+                await context.InitializeDatabaseAsync();
+            }
 
             await using (var connection = new SqliteConnection($"Data Source={oldDb}"))
             {

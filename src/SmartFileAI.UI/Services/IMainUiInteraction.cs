@@ -1,3 +1,5 @@
+using SmartFileAI.Core.Models;
+
 namespace SmartFileAI.UI.Services;
 
 /// <summary>
@@ -8,6 +10,8 @@ public interface IMainUiInteraction
 {
     bool ConfirmDriveRootScan(string targetPath);
     bool ConfirmQuarantine(string fullPath);
+    bool ConfirmQuarantine(string fullPath, FileObjectIdentity expectedIdentity) => ConfirmQuarantine(fullPath);
     void ShowCleanupExplorer(string scopePath);
     void ShowQuarantineWindow();
+    void ShowAuditLogWindow() { }
 }

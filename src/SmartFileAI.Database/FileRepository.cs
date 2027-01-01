@@ -51,7 +51,7 @@ public sealed class FileRepository : IFileRepository, IDisposable, IAsyncDisposa
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 batch.Add(NormalizeItem(source));
-                if (batch.Count >= BatchSize)
+                if (batch.Count == BatchSize)
                 {
                     await ExecuteBatchUpsertAsync(connection, batch, cancellationToken);
                     batch.Clear();
@@ -59,9 +59,7 @@ public sealed class FileRepository : IFileRepository, IDisposable, IAsyncDisposa
             }
 
             if (batch.Count > 0)
-            {
                 await ExecuteBatchUpsertAsync(connection, batch, cancellationToken);
-            }
         }
         finally
         {
@@ -69,12 +67,34 @@ public sealed class FileRepository : IFileRepository, IDisposable, IAsyncDisposa
         }
     }
 
-    private static async Task ExecuteBatchUpsertAsync(SqliteConnection connection, IReadOnlyList<FileItem> items, CancellationToken cancellationToken)
+    public async Task<ScanBatchWriteResult> BulkInsertOrUpdateScanBatchAsync(IReadOnlyList<FileItem> items,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ThrowIfDisposed();
+        if (items.Count == 0) return new ScanBatchWriteResult(0, 0, 0);
+
+        await _writeGate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var context = CreateContext();
+            var connection = (SqliteConnection)context.Database.GetDbConnection();
+            await connection.OpenAsync(cancellationToken);
+            var normalized = items.Select(NormalizeItem).ToArray();
+            return await ExecuteBatchUpsertAsync(connection, normalized, cancellationToken);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private static async Task<ScanBatchWriteResult> ExecuteBatchUpsertAsync(SqliteConnection connection, IReadOnlyList<FileItem> items, CancellationToken cancellationToken)
     {
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         const string sql = @"
-INSERT INTO Files (Name, FullPath, ParentPath, IsDirectory, Size, Extension, CreatedTime, ModifiedTime, Attributes)
-VALUES (@Name, @FullPath, @ParentPath, @IsDirectory, @Size, @Extension, @CreatedTime, @ModifiedTime, @Attributes)
+INSERT INTO Files (Name, FullPath, ParentPath, IsDirectory, Size, Extension, CreatedTime, ModifiedTime, Attributes, VolumeSerial, FileId)
+VALUES (@Name, @FullPath, @ParentPath, @IsDirectory, @Size, @Extension, @CreatedTime, @ModifiedTime, @Attributes, @VolumeSerial, @FileId)
 ON CONFLICT(FullPath) DO UPDATE SET
     Name = excluded.Name,
     ParentPath = excluded.ParentPath,
@@ -83,7 +103,9 @@ ON CONFLICT(FullPath) DO UPDATE SET
     Extension = excluded.Extension,
     CreatedTime = excluded.CreatedTime,
     ModifiedTime = excluded.ModifiedTime,
-    Attributes = excluded.Attributes;";
+    Attributes = excluded.Attributes,
+    VolumeSerial = excluded.VolumeSerial,
+    FileId = excluded.FileId;";
 
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -97,6 +119,8 @@ ON CONFLICT(FullPath) DO UPDATE SET
         var pCreatedTime = command.Parameters.Add("@CreatedTime", SqliteType.Text);
         var pModifiedTime = command.Parameters.Add("@ModifiedTime", SqliteType.Text);
         var pAttributes = command.Parameters.Add("@Attributes", SqliteType.Integer);
+        var pVolumeSerial = command.Parameters.Add("@VolumeSerial", SqliteType.Text);
+        var pFileId = command.Parameters.Add("@FileId", SqliteType.Text);
 
         foreach (var item in items)
         {
@@ -110,10 +134,17 @@ ON CONFLICT(FullPath) DO UPDATE SET
             pCreatedTime.Value = item.CreatedTime.ToString("o");
             pModifiedTime.Value = item.ModifiedTime.ToString("o");
             pAttributes.Value = (int)item.Attributes;
+            pVolumeSerial.Value = (object?)item.VolumeSerial ?? DBNull.Value;
+            pFileId.Value = (object?)item.FileId ?? DBNull.Value;
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(CancellationToken.None);
+        return new ScanBatchWriteResult(
+            items.LongCount(item => !item.IsDirectory),
+            items.LongCount(item => item.IsDirectory),
+            items.Where(item => !item.IsDirectory).Sum(item => item.Size));
     }
 
     public Task<IEnumerable<FileItem>> SearchFilesAsync(string keyword, string? extension = null, int limit = 500)
@@ -327,6 +358,63 @@ WHERE FullPath = {normalized} COLLATE NOCASE
         }
     }
 
+    public async Task FinishIncompleteScanAsync(int scanId, long fileCount, long totalSize)
+    {
+        ThrowIfDisposed();
+        await _writeGate.WaitAsync();
+        try
+        {
+            await using var context = CreateContext();
+            var history = await context.ScanHistories.FindAsync(scanId);
+            if (history is null) return;
+            history.EndTime = DateTime.UtcNow;
+            history.FileCount = fileCount;
+            history.TotalSizeBytes = totalSize;
+            history.IsCompleted = false;
+            await context.SaveChangesAsync();
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<OperationLog>> GetRecentOperationLogsAsync(int limit = 200,
+        FileOperationType? operationFilter = null, OperationResultType? resultFilter = null,
+        string? pathKeyword = null, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        limit = Math.Clamp(limit, 1, 1000);
+        await using var context = CreateContext();
+        var query = context.OperationLogs.AsNoTracking().AsQueryable();
+
+        if (operationFilter is { } operation)
+            query = query.Where(log => log.Operation == operation);
+        if (resultFilter is { } result)
+            query = query.Where(log => log.Result == result);
+        if (!string.IsNullOrWhiteSpace(pathKeyword))
+        {
+            string pattern = $"%{EscapeLikePattern(pathKeyword.Trim()).ToLowerInvariant()}%";
+            query = query.Where(log => EF.Functions.Like(log.Path.ToLower(), pattern, "\\")
+                || (log.ErrorMessage != null && EF.Functions.Like(log.ErrorMessage.ToLower(), pattern, "\\")));
+        }
+
+        return await query.OrderByDescending(log => log.Time).ThenByDescending(log => log.Id)
+            .Take(limit).ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ScanHistory>> GetRecentScanHistoriesAsync(int limit = 100,
+        bool completedOnly = false, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        limit = Math.Clamp(limit, 1, 1000);
+        await using var context = CreateContext();
+        var query = context.ScanHistories.AsNoTracking().AsQueryable();
+        if (completedOnly) query = query.Where(scan => scan.IsCompleted);
+        return await query.OrderByDescending(scan => scan.StartTime).ThenByDescending(scan => scan.Id)
+            .Take(limit).ToListAsync(cancellationToken);
+    }
+
     public async Task<ScanSnapshotInfo?> GetLatestCompletedScanAsync(string scopePath, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -374,7 +462,9 @@ WHERE FullPath = {normalized} COLLATE NOCASE
         Extension = item.Extension?.ToLowerInvariant() ?? string.Empty,
         CreatedTime = item.CreatedTime,
         ModifiedTime = item.ModifiedTime,
-        Attributes = item.Attributes
+        Attributes = item.Attributes,
+        VolumeSerial = item.VolumeSerial,
+        FileId = item.FileId
     };
 
     private static string NormalizeDirectoryPath(string path)

@@ -11,6 +11,16 @@ using SmartFileAI.UI.Services;
 
 namespace SmartFileAI.UI.ViewModels;
 
+public enum QuarantineStatusFilter
+{
+    All,
+    Quarantined,
+    Attention,
+    Terminal
+}
+
+public sealed record QuarantineStatusFilterOption(QuarantineStatusFilter Filter, string DisplayName);
+
 public sealed class QuarantineRowViewModel
 {
     public QuarantineRowViewModel(QuarantineItem item) { Item = item ?? throw new ArgumentNullException(nameof(item)); }
@@ -61,7 +71,12 @@ public sealed class QuarantineRowViewModel
 
     public string RestoreDisabledReason => CanRestore
         ? string.Empty
-        : $"当前条目状态为“{StatusText}”，暂不可直接还原；请先点击“核查磁盘”核对最新磁盘状态。";
+        : Item.Status switch
+        {
+            QuarantineStatus.Restored => "该历史条目已还原到原路径，不需要再次还原。",
+            QuarantineStatus.Purged => "该历史条目已永久删除，不能还原。",
+            _ => $"当前条目状态为“{StatusText}”，暂不可直接还原；请先点击“核查磁盘”核对最新磁盘状态。"
+        };
 
     public string RestoreButtonToolTip => CanRestore
         ? "核验隔离文件的对象标识与内容哈希后放回原路径；如遇同名冲突，两份文件均会保留。"
@@ -120,6 +135,37 @@ public partial class QuarantineViewModel : ObservableObject
     [ObservableProperty]
     private ObservableCollection<QuarantineRowViewModel> _items = new();
 
+    private IReadOnlyList<QuarantineRowViewModel> _filteredItems = Array.Empty<QuarantineRowViewModel>();
+    public IReadOnlyList<QuarantineRowViewModel> FilteredItems
+    {
+        get => _filteredItems;
+        private set
+        {
+            if (SetProperty(ref _filteredItems, value)) OnPropertyChanged(nameof(FilteredCount));
+        }
+    }
+    private bool _showHistory;
+    private QuarantineStatusFilter _selectedStatusFilter = QuarantineStatusFilter.All;
+    public bool ShowHistory
+    {
+        get => _showHistory;
+        set
+        {
+            if (IsBusy || !SetProperty(ref _showHistory, value)) return;
+            ApplyStatusFilter();
+            if (HasLoadedOnce) _ = LoadAsync();
+        }
+    }
+    public QuarantineStatusFilter SelectedStatusFilter
+    {
+        get => _selectedStatusFilter;
+        set
+        {
+            if (IsBusy || !SetProperty(ref _selectedStatusFilter, value)) return;
+            ApplyStatusFilter();
+        }
+    }
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanRestoreSelected), nameof(CanPurgeSelected))]
     private QuarantineRowViewModel? _selectedItem;
@@ -140,6 +186,15 @@ public partial class QuarantineViewModel : ObservableObject
     [ObservableProperty] private int _conflictCount;
     [ObservableProperty] private int _needsAttentionCount;
 
+    public IReadOnlyList<QuarantineStatusFilterOption> StatusFilterOptions { get; } = new[]
+    {
+        new QuarantineStatusFilterOption(QuarantineStatusFilter.All, "全部"),
+        new QuarantineStatusFilterOption(QuarantineStatusFilter.Quarantined, "已隔离"),
+        new QuarantineStatusFilterOption(QuarantineStatusFilter.Attention, "冲突与待核查"),
+        new QuarantineStatusFilterOption(QuarantineStatusFilter.Terminal, "历史终态")
+    };
+
+    public int FilteredCount => FilteredItems.Count;
     public bool CanInteract => !IsBusy;
     public bool CanRestoreSelected => !IsBusy && SelectedItem is { CanRestore: true };
     public bool CanPurgeSelected => !IsBusy && SelectedItem is { CanPurge: true };
@@ -167,7 +222,7 @@ public partial class QuarantineViewModel : ObservableObject
         try
         {
             await ReloadRecordedItemsCoreAsync();
-            StatusMessage = $"隔离区：{Items.Count} 个条目（展示已记录状态；如需重新核查磁盘文件请点击“核查磁盘”）；不释放磁盘空间。";
+            StatusMessage = $"隔离区：{Items.Count} 个条目（展示已记录状态；当前可见 {FilteredCount} 条；如需重新核查磁盘文件请点击“核查磁盘”）；不释放磁盘空间。";
         }
         catch (Exception ex) { StatusMessage = $"隔离区加载失败：{ex.Message}"; }
         finally { IsBusy = false; }
@@ -200,10 +255,11 @@ public partial class QuarantineViewModel : ObservableObject
     private async Task ReloadRecordedItemsCoreAsync()
     {
         string? previousSelectedId = SelectedItem?.Id;
-        var items = await _service.GetItemsAsync(includeRestored: false);
+        var items = await _service.GetItemsAsync(includeRestored: ShowHistory);
         var rows = new ObservableCollection<QuarantineRowViewModel>(
             items.Select(i => new QuarantineRowViewModel(i)));
         Items = rows;
+        ApplyStatusFilter();
         HasLoadedOnce = true;
         RestorableCount = rows.Count(r => r.CanRestore);
         ConflictCount = rows.Count(r => r.Status == QuarantineStatus.Conflict);
@@ -212,8 +268,26 @@ public partial class QuarantineViewModel : ObservableObject
             or QuarantineStatus.PendingQuarantine or QuarantineStatus.PendingRestore or QuarantineStatus.PendingPurge);
 
         SelectedItem = previousSelectedId is not null
-            ? rows.FirstOrDefault(r => string.Equals(r.Id, previousSelectedId, StringComparison.Ordinal))
+            ? FilteredItems.FirstOrDefault(r => string.Equals(r.Id, previousSelectedId, StringComparison.Ordinal))
             : null;
+    }
+
+    private void ApplyStatusFilter()
+    {
+        IEnumerable<QuarantineRowViewModel> rows = Items;
+        if (!ShowHistory) rows = rows.Where(row => row.Status is not QuarantineStatus.Restored and not QuarantineStatus.Purged);
+        rows = SelectedStatusFilter switch
+        {
+            QuarantineStatusFilter.Quarantined => rows.Where(row => row.Status == QuarantineStatus.Quarantined),
+            QuarantineStatusFilter.Attention => rows.Where(row => row.Status is QuarantineStatus.Conflict
+                or QuarantineStatus.NeedsReview or QuarantineStatus.Failed or QuarantineStatus.PendingQuarantine
+                or QuarantineStatus.PendingRestore or QuarantineStatus.PendingPurge),
+            QuarantineStatusFilter.Terminal => rows.Where(row => row.Status is QuarantineStatus.Restored or QuarantineStatus.Purged),
+            _ => rows
+        };
+        FilteredItems = rows.ToArray();
+        if (SelectedItem is { } selected && !FilteredItems.Any(row => string.Equals(row.Id, selected.Id, StringComparison.Ordinal)))
+            SelectedItem = null;
     }
 
     [RelayCommand]

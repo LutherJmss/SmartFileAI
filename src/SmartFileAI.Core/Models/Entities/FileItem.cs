@@ -39,4 +39,6 @@ public class FileItem
     public DateTime CreatedTime { get; set; }
     public DateTime ModifiedTime { get; set; }
     public FileAttributes Attributes { get; set; }
+    public string? VolumeSerial { get; set; }
+    public string? FileId { get; set; }
 }

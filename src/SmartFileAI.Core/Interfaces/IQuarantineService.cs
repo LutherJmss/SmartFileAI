@@ -5,7 +5,13 @@ namespace SmartFileAI.Core.Interfaces;
 
 public interface IQuarantineService
 {
+    Task<FileObjectIdentity> GetCurrentIdentityAsync(string fullPath, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Current file-object identity inspection is unavailable.");
+
     Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default);
+    Task<QuarantineOutcome> QuarantineAsync(string fullPath, FileObjectIdentity expectedIdentity,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Identity-bound quarantine is unavailable.");
     Task<QuarantineOutcome> RestoreAsync(string id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<QuarantineItem>> GetItemsAsync(bool includeRestored = false, CancellationToken cancellationToken = default);
     Task<QuarantineReconcileReport> ReconcileAsync(CancellationToken cancellationToken = default);

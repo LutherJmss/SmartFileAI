@@ -1,11 +1,13 @@
 using System.Globalization;
 using System.Security;
 using SmartFileAI.Core.Interfaces;
+using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Cleanup;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
 using SmartFileAI.Core.Quarantine;
 using SmartFileAI.FileOperations.Safety;
+using SmartFileAI.FileOperations.Quarantine;
 
 namespace SmartFileAI.FileOperations.Cleanup;
 
@@ -28,9 +30,18 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
     private static readonly HashSet<string> ReviewContextSegments = new(StringComparer.OrdinalIgnoreCase)
         { "Desktop", "Downloads", "AppData", "Cache", "Caches", "BrowserCache", "WeChat", "WeChat Files", "QQ", "QQ Files", "GameCache" };
     private readonly Func<string, bool> _isFileLocked;
+    private readonly Func<string, FileObjectIdentity> _getIdentity;
 
     public RuleBasedCleanupAnalyzer(IFileOperationService? fileOperationService = null)
-        => _isFileLocked = (fileOperationService ?? new FileOperationService()).IsFileLocked;
+        : this(fileOperationService, (Func<string, FileObjectIdentity>?)null) { }
+
+    public RuleBasedCleanupAnalyzer(IFileOperationService? fileOperationService,
+        Func<string, FileObjectIdentity>? identityProvider)
+    {
+        _isFileLocked = (fileOperationService ?? new FileOperationService()).IsFileLocked;
+        var provider = identityProvider ?? new WindowsFileIdentityProvider().GetCurrentIdentity;
+        _getIdentity = provider;
+    }
 
     public CleanupCandidate? Analyze(FileItem item, DateTime referenceTime)
     {
@@ -101,6 +112,17 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
             var category = Classify(path);
             if (category == JunkCategory.Unknown) return null;
 
+            FileObjectIdentity? indexedIdentity = FileObjectIdentity.FromPersisted(item.VolumeSerial, item.FileId);
+            FileObjectIdentity identity = _getIdentity(path);
+            if (indexedIdentity is null || !indexedIdentity.Value.IsValid
+                || !identity.IsValid || !indexedIdentity.Value.IsSameObject(identity))
+            {
+                evidence.Add($"IndexedObjectIdentity={item.VolumeSerial ?? "missing"}:{item.FileId ?? "missing"}; CurrentObjectIdentity={identity.VolumeSerialHex}:{identity.FileIdHex}");
+                return Candidate(item, category, JunkRiskLevel.Review, CleanupRecommendation.InsufficientEvidence,
+                    "当前文件对象与扫描索引记录不一致，或索引缺少有效身份；可能已被替换，请重新扫描。", evidence);
+            }
+            evidence.Add($"IndexedObjectIdentity={indexedIdentity.Value.VolumeSerialHex}:{indexedIdentity.Value.FileIdHex}; CurrentObjectIdentity={identity.VolumeSerialHex}:{identity.FileIdHex}");
+
             var file = (FileInfo)info;
             DateTime modified = file.LastWriteTimeUtc;
             TimeSpan age = referenceTime - modified;
@@ -113,6 +135,9 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
             if (locked)
                 return Candidate(item, category, JunkRiskLevel.Review, CleanupRecommendation.NeedsReview,
                     "文件当前被锁定或使用中，不能推荐清理。", evidence, bytes);
+
+            evidence.Add($"AnalyzedObjectIdentity={identity.VolumeSerialHex}:{identity.FileIdHex}");
+            var analyzedIdentity = new AnalyzedObjectIdentity(identity.VolumeSerialNumber, identity.FileIdHex);
 
             // The existing heuristic returns false on access denied. Positive read-only exclusive-open evidence
             // closes that uncertainty without changing the deletion service or duplicating its lock algorithm.
@@ -129,7 +154,8 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
             if (category == JunkCategory.OldLog)
                 return age >= TimeSpan.FromDays(30)
                     ? Candidate(item, category, JunkRiskLevel.Review, CleanupRecommendation.NeedsReview,
-                        "日志至少 30 天未修改，仍可能有诊断或审计价值，必须人工复核。", evidence, bytes)
+                        "日志至少 30 天未修改，仍可能有诊断或审计价值，必须人工复核。", evidence, bytes,
+                        analyzedObjectIdentity: analyzedIdentity)
                     : null;
 
             int minimumDays = category == JunkCategory.OfficeTemporaryFile ? 1 : 7;
@@ -150,7 +176,7 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
 
             return Candidate(item, category, JunkRiskLevel.Safe, CleanupRecommendation.Recommended,
                 $"文件至少 {minimumDays} 天未修改，实时存在、非目录、非链接、路径策略允许且当前独占只读打开成功；可作为清理建议。",
-                evidence, bytes);
+                evidence, bytes, analyzedObjectIdentity: analyzedIdentity);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException
             or ArgumentException or NotSupportedException or InvalidOperationException)
@@ -158,7 +184,7 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
             evidence.Add($"InspectionFailure={ex.GetType().Name}: {ex.Message}; LockState=Unconfirmed");
             return Candidate(item, item.IsDirectory ? JunkCategory.EmptyDirectory : Classify(item.FullPath),
                 JunkRiskLevel.Review, CleanupRecommendation.InsufficientEvidence,
-                "无法确认存在性、属性、年龄、空目录状态或锁状态；不能推荐清理。", evidence,
+                "无法确认存在性、属性、年龄、空目录状态、锁状态或稳定对象标识；不能推荐清理。", evidence,
                 requiresElevation: ex is UnauthorizedAccessException or SecurityException);
         }
     }
@@ -192,6 +218,7 @@ public sealed class RuleBasedCleanupAnalyzer : ICleanupAnalyzer
 
     private static CleanupCandidate Candidate(FileItem item, JunkCategory category, JunkRiskLevel risk,
         CleanupRecommendation action, string reason, IEnumerable<string> evidence, long bytes = 0,
-        bool requiresElevation = false)
-        => new(item, category, risk, action, reason, evidence, bytes, requiresElevation);
+        bool requiresElevation = false, AnalyzedObjectIdentity? analyzedObjectIdentity = null)
+        => new(item, category, risk, action, reason, evidence, bytes, requiresElevation,
+            analyzedObjectIdentity: analyzedObjectIdentity);
 }

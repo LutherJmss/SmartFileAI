@@ -25,9 +25,10 @@ public sealed class LegacyReconcilePurgeRegressionTests : IDisposable
 
     public LegacyReconcilePurgeRegressionTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "SmartFileAI_LegacyPurge_" + Guid.NewGuid().ToString("N"));
+        string fixtureRoot = Path.GetTempPath();
+        _root = Path.Combine(fixtureRoot, "SmartFileAI_LegacyPurge_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
-        _dbPath = Path.Combine(Path.GetTempPath(), "SmartFileAI_LegacyPurgeDb_" + Guid.NewGuid().ToString("N") + ".db");
+        _dbPath = Path.Combine(fixtureRoot, "SmartFileAI_LegacyPurgeDb_" + Guid.NewGuid().ToString("N") + ".db");
         using var context = new SmartFileAIDbContext(_dbPath);
         context.InitializeDatabaseAsync().GetAwaiter().GetResult();
         _files = new FileRepository(_dbPath);
@@ -201,7 +202,10 @@ public sealed class LegacyReconcilePurgeRegressionTests : IDisposable
 
         // In-place upgrade adds IdentityProvenance with DEFAULT 0 (Unknown -> fail-closed for purge)
         await using (var ctx = new SmartFileAIDbContext(_dbPath))
+        {
             await ctx.InitializeDatabaseAsync();
+            await ctx.InitializeDatabaseAsync();
+        }
 
         using var files2 = new FileRepository(_dbPath);
         using var q2 = new QuarantineRepository(_dbPath);

@@ -169,6 +169,13 @@
                         <TextBlock Text="{Binding ProtectedCount, StringFormat='{}{0:N0}'}" Style="{StaticResource MetricValueText}" Foreground="{StaticResource DangerBrush}" />
                     </StackPanel>
                 </Border>
+                <Border Style="{StaticResource MetricChip}">
+                    <StackPanel>
+                        <TextBlock Text="当前筛选可见" Style="{StaticResource LabelText}" Margin="0,0,0,2" />
+                        <TextBlock Text="{Binding FilteredCount, StringFormat='{}{0:N0}'}" Style="{StaticResource MetricValueText}"
+                                   AutomationProperties.AutomationId="CleanupFilteredCount" />
+                    </StackPanel>
+                </Border>
                 <Border Style="{StaticResource MetricChip}" BorderBrush="{StaticResource InfoBorderBrush}" Background="{StaticResource InfoBgBrush}" MinWidth="185">
                     <StackPanel>
                         <TextBlock Text="已选（仅估算，不删除）" Style="{StaticResource LabelText}" Foreground="{StaticResource InfoBrush}" Margin="0,0,0,2" />
@@ -193,18 +200,38 @@
 
             <DockPanel Grid.Column="0" Background="{StaticResource SurfaceBrush}">
                 <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}" Background="{StaticResource SurfaceBrush}">
-                    <DockPanel>
-                        <Border DockPanel.Dock="Right" Style="{StaticResource Badge}"
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding FilteredCount, StringFormat='{}{0:N0} 条可见'}"
+                                       Style="{StaticResource CaptionText}" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="CleanupListFilteredCount" />
+                            <TextBlock Text="候选列表" Style="{StaticResource StepText}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Content="全选可见安全建议" Command="{Binding SelectSafeVisibleCommand}"
+                                    Margin="0,0,6,6" AutomationProperties.AutomationId="CleanupSelectSafeVisibleButton" />
+                            <Button Content="取消全选" Command="{Binding ClearSelectionCommand}"
+                                    Margin="0,0,8,6" AutomationProperties.AutomationId="CleanupClearSelectionButton" />
+                            <TextBox Width="155" Margin="0,0,8,6" Text="{Binding CandidateFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                     Tag="按名称、路径或理由筛选"
+                                     IsEnabled="{Binding CanChangeFilters}"
+                                     AutomationProperties.AutomationId="CleanupKeywordFilter" />
+                            <ComboBox Width="135" Margin="0,0,0,6" ItemsSource="{Binding RiskFilterOptions}"
+                                      DisplayMemberPath="DisplayName" SelectedValuePath="Filter"
+                                      SelectedValue="{Binding SelectedRiskFilter, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanChangeFilters}"
+                                      AutomationProperties.AutomationId="CleanupRiskFilter" />
+                        </WrapPanel>
+                        <Border Style="{StaticResource Badge}" HorizontalAlignment="Left"
                                 Background="{StaticResource WarningBgBrush}" BorderBrush="{StaticResource WarningBorderBrush}"
                                 TextElement.Foreground="{StaticResource WarningBrush}"
                                 Visibility="{Binding IsPartial, Converter={StaticResource BoolToVisConverter}}">
                             <TextBlock Text="部分结果" />
                         </Border>
-                        <TextBlock Text="候选列表（优先展示风险等级、清理建议与推荐理由）" Style="{StaticResource StepText}" />
-                    </DockPanel>
+                    </StackPanel>
                 </Border>
                 <Grid>
-                    <DataGrid ItemsSource="{Binding Candidates}" SelectedItem="{Binding SelectedCandidate, Mode=TwoWay}"
+                    <DataGrid ItemsSource="{Binding FilteredCandidates}" SelectedItem="{Binding SelectedCandidate, Mode=TwoWay}"
                               AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
                               EnableRowVirtualization="True" EnableColumnVirtualization="True" SelectionMode="Single"
                               VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
@@ -214,9 +241,22 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                  IsEnabled="{Binding IsEligibleForSelection}" HorizontalAlignment="Center"
-                                                  ToolTip="{Binding SelectionHint}"
-                                                  AutomationProperties.Name="选择候选（仅统计估算，不删除）" />
+                                                  HorizontalAlignment="Center" ToolTip="{Binding SelectionHint}"
+                                                  AutomationProperties.Name="选择候选（仅统计估算，不删除）">
+                                            <CheckBox.Style>
+                                                <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                    <Setter Property="IsEnabled" Value="True" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsEligibleForSelection}" Value="False">
+                                                            <Setter Property="IsEnabled" Value="False" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding DataContext.CanChangeSelection, RelativeSource={RelativeSource AncestorType=DataGrid}}" Value="False">
+                                                            <Setter Property="IsEnabled" Value="False" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </CheckBox.Style>
+                                        </CheckBox>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -258,14 +298,17 @@
                                 <Setter Property="VerticalAlignment" Value="Top" />
                                 <Setter Property="Text" Value="点击右上角“开始分析”以只读读取当前范围的索引并生成清理建议。" />
                                 <Style.Triggers>
+                                    <DataTrigger Binding="{Binding FilteredCount}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding HasCompletedRun}" Value="True">
                                         <Setter Property="Text" Value="本次分析未发现可展示的清理候选。如目录尚未扫描，请先在主窗口执行扫描。" />
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding HasCandidatesButNoFilterMatches}" Value="True">
+                                        <Setter Property="Text" Value="当前筛选条件下没有匹配的清理候选，可清空关键字或切换风险筛选。" />
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding IsRunning}" Value="True">
                                         <Setter Property="Text" Value="正在分析索引；不会删除文件…" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding Candidates.Count}" Value="0">
-                                        <Setter Property="Visibility" Value="Visible" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -325,6 +368,38 @@
 
                             <TextBlock Text="可否恢复" Style="{StaticResource LabelText}" />
                             <TextBlock Text="{Binding SelectedCandidate.ReversibilityExplanation}" Style="{StaticResource BodyText}" Margin="0,0,0,14" />
+
+                            <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,12" Margin="0,0,0,4">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,8">
+                                        <Button DockPanel.Dock="Right" Content="生成只读解释" Command="{Binding ExplainSelectedCommand}"
+                                                Style="{StaticResource PrimaryButton}"
+                                                AutomationProperties.AutomationId="CleanupExplainSelectedButton" />
+                                        <TextBlock Text="本地只读补充解释" Style="{StaticResource LabelText}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding ExplanationStatus}" Style="{StaticResource CaptionText}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="CleanupExplanationStatus" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,4"
+                                                Visibility="{Binding ExplanationConfidence, Converter={StaticResource NullToVisConverter}}">
+                                        <TextBlock Text="解释置信度：" Style="{StaticResource LabelText}" />
+                                        <TextBlock Text="{Binding ExplanationConfidence}" Style="{StaticResource BodyText}"
+                                                   AutomationProperties.AutomationId="CleanupExplanationConfidence" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding ExplanationText}" Style="{StaticResource BodyText}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="CleanupExplanationText" />
+                                    <ItemsControl ItemsSource="{Binding ExplanationWarnings}" Margin="0,5,0,0"
+                                                  AutomationProperties.AutomationId="CleanupExplanationWarnings">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <DockPanel Margin="0,2">
+                                                    <TextBlock DockPanel.Dock="Left" Text="• " Foreground="{StaticResource WarningBrush}" FontWeight="Bold" />
+                                                    <TextBlock Text="{Binding}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" />
+                                                </DockPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
 
                             <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
                                 <StackPanel>

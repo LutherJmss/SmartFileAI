@@ -30,6 +30,7 @@
                         <StackPanel Margin="4,3">
                             <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" />
                             <TextBlock Text="{Binding FullPath}" Style="{StaticResource CaptionText}" TextWrapping="NoWrap" />
+                            <TextBlock Text="确认对象标识：{Binding AnalyzedObjectIdentityText}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" />
                         </StackPanel>
                     </DataTemplate>
                 </ListBox.ItemTemplate>

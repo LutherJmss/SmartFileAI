@@ -1,4 +1,5 @@
 using System.Windows;
+using SmartFileAI.Core.Models;
 
 namespace SmartFileAI.UI.Services;
 
@@ -12,8 +13,17 @@ public sealed class WpfMainUiInteraction : IMainUiInteraction
     }
 
     public bool ConfirmQuarantine(string fullPath)
+        => ConfirmQuarantine(fullPath, expectedIdentity: null);
+
+    public bool ConfirmQuarantine(string fullPath, FileObjectIdentity expectedIdentity)
+        => ConfirmQuarantine(fullPath, (FileObjectIdentity?)expectedIdentity);
+
+    private static bool ConfirmQuarantine(string fullPath, FileObjectIdentity? expectedIdentity)
     {
-        string text = $"将以下文件移入隔离区？\n{fullPath}\n\n文件仍在原盘，隔离释放 0 字节。之后可在“隔离区”中还原。";
+        string identity = expectedIdentity is { } id
+            ? $"\n确认对象：卷 {id.VolumeSerialHex} · 文件 {id.FileIdHex}"
+            : string.Empty;
+        string text = $"将以下文件移入隔离区？\n{fullPath}{identity}\n\n确认后仍会重新验证文件对象身份。文件仍在原盘，隔离释放 0 字节。之后可在“隔离区”中还原。";
         return MessageBox.Show(text, "确认移入隔离区", MessageBoxButton.YesNo,
             MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
     }
@@ -26,5 +36,10 @@ public sealed class WpfMainUiInteraction : IMainUiInteraction
     public void ShowQuarantineWindow()
     {
         if (Application.Current is App app) app.ShowQuarantineWindow();
+    }
+
+    public void ShowAuditLogWindow()
+    {
+        if (Application.Current is App app) app.ShowAuditLogWindow();
     }
 }

@@ -48,6 +48,8 @@ public class SmartFileAIDbContext : DbContext
             entity.Property(e => e.FullPath).IsRequired().UseCollation("NOCASE");
             entity.Property(e => e.ParentPath).IsRequired().UseCollation("NOCASE");
             entity.Property(e => e.Extension).HasMaxLength(64).UseCollation("NOCASE");
+            entity.Property(e => e.VolumeSerial).HasMaxLength(16);
+            entity.Property(e => e.FileId).HasMaxLength(32);
             entity.HasIndex(e => e.FullPath).IsUnique().HasDatabaseName("IX_Files_FullPath");
             entity.HasIndex(e => e.Name).HasDatabaseName("IX_Files_Name");
             entity.HasIndex(e => e.Extension).HasDatabaseName("IX_Files_Extension");
@@ -91,6 +93,12 @@ public class SmartFileAIDbContext : DbContext
     public async Task InitializeDatabaseAsync(CancellationToken cancellationToken = default)
     {
         await Database.EnsureCreatedAsync(cancellationToken);
+        var fileColumns = await Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('Files')")
+            .ToListAsync(cancellationToken);
+        if (!fileColumns.Contains("VolumeSerial"))
+            await Database.ExecuteSqlRawAsync("ALTER TABLE Files ADD COLUMN VolumeSerial TEXT NULL;", cancellationToken);
+        if (!fileColumns.Contains("FileId"))
+            await Database.ExecuteSqlRawAsync("ALTER TABLE Files ADD COLUMN FileId TEXT NULL;", cancellationToken);
         await Database.ExecuteSqlRawAsync(@"
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;

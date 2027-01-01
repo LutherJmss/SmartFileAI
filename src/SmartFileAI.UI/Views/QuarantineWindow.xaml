@@ -164,10 +164,28 @@
 
             <DockPanel Grid.Column="0" Background="{StaticResource SurfaceBrush}">
                 <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}" Background="{StaticResource SurfaceBrush}">
-                    <TextBlock Text="隔离条目（原路径 · 状态 · 下一步）" Style="{StaticResource StepText}" />
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding FilteredCount, StringFormat='{}{0:N0} 条可见'}"
+                                       Style="{StaticResource CaptionText}" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="QuarantineFilteredCount" />
+                            <TextBlock Text="隔离条目（原路径 · 状态 · 下一步）" Style="{StaticResource StepText}"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox Content="显示已还原/已永久删除历史" IsChecked="{Binding ShowHistory, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanInteract}" Margin="0,0,14,0"
+                                      AutomationProperties.AutomationId="QuarantineShowHistoryToggle" />
+                            <ComboBox Width="150" ItemsSource="{Binding StatusFilterOptions}"
+                                      DisplayMemberPath="DisplayName" SelectedValuePath="Filter"
+                                      SelectedValue="{Binding SelectedStatusFilter, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanInteract}"
+                                      AutomationProperties.AutomationId="QuarantineStatusFilter" />
+                        </StackPanel>
+                    </StackPanel>
                 </Border>
                 <Grid>
-                    <DataGrid ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
+                    <DataGrid ItemsSource="{Binding FilteredItems}" SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
                               AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" RowHeight="36"
                               AutomationProperties.Name="隔离区列表">
                         <DataGrid.Columns>
@@ -202,7 +220,7 @@
                             <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyStateText}">
                                 <Setter Property="Visibility" Value="Collapsed" />
                                 <Setter Property="VerticalAlignment" Value="Top" />
-                                <Setter Property="Text" Value="隔离区当前没有条目。在主窗口选择普通文件并点击“移入隔离区”后，会显示在这里。" />
+                                <Setter Property="Text" Value="当前历史开关与状态筛选下没有可见条目；可调整筛选或刷新已记录状态。" />
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsBusy}" Value="True">
                                         <Setter Property="Text" Value="正在加载隔离区记录…" />
@@ -210,7 +228,7 @@
                                     <DataTrigger Binding="{Binding IsReconciling}" Value="True">
                                         <Setter Property="Text" Value="正在核查磁盘并同步隔离区状态…" />
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding Items.Count}" Value="0">
+                                    <DataTrigger Binding="{Binding FilteredCount}" Value="0">
                                         <Setter Property="Visibility" Value="Visible" />
                                     </DataTrigger>
                                 </Style.Triggers>

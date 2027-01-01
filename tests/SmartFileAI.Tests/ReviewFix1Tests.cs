@@ -57,13 +57,15 @@ public sealed class ReviewFix1Tests : IDisposable
         var pending = new TaskCompletionSource<QuarantineOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         var service = new RecordingQuarantineService { PendingResult = pending.Task };
         var vm = new MainViewModel(new NullScanner(), repo, service,
-            new RecordingMainUiInteraction(confirmQuarantine: true), autoLoadDrives: false);
+            new RecordingMainUiInteraction(confirmQuarantine: true), autoLoadDrives: false,
+            identityProvider: new FixedIdentityProvider());
 
         vm.SelectedNode = new DirectoryNodeViewModel("A", dirA, false);
         loadA.SetResult(new[] { a });
         await vm.LastViewOperationTask;
         vm.SelectedFile = a;
         Task operation = vm.QuarantineSelectedFileCommand.ExecuteAsync(null);
+        await service.QuarantineStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(a.FullPath, Assert.Single(service.QuarantinedPaths));
 
         vm.SelectedNode = new DirectoryNodeViewModel("B", dirB, false);
@@ -82,6 +84,52 @@ public sealed class ReviewFix1Tests : IDisposable
         Assert.Equal(statusB, vm.StatusMessage);
         Assert.Same(b, vm.SelectedFile);
         Assert.Same(b, Assert.Single(vm.CurrentFiles));
+    }
+
+    [Fact]
+    public void MainViewModel_OpenAuditLogCommand_ForwardsToUiInteraction()
+    {
+        var ui = new RecordingMainUiInteraction(confirmQuarantine: false);
+        var vm = new MainViewModel(new NullScanner(), new ControllableFileRepository(),
+            new RecordingQuarantineService(), ui, autoLoadDrives: false);
+
+        Assert.True(vm.OpenAuditLogCommand.CanExecute(null));
+        vm.OpenAuditLogCommand.Execute(null);
+
+        Assert.Equal(1, ui.AuditWindowCalls);
+    }
+
+    [Fact]
+    public async Task MainViewModel_RejectsObjectReplacementBetweenConfirmAndQuarantine()
+    {
+        string dir = Path.Combine(_root, "Replacement");
+        Directory.CreateDirectory(dir);
+        var original = MakeFile(dir, "A.tmp", 7);
+        File.WriteAllText(original.FullPath, "AAAAAAA");
+        DateTime originalModified = DateTime.UtcNow.AddDays(-10);
+        File.SetLastWriteTimeUtc(original.FullPath, originalModified);
+        original.ModifiedTime = originalModified;
+        var repo = new ControllableFileRepository();
+        var gate = repo.DeferDirectory(dir, FileSortMode.NameAscending);
+        var quarantine = new RecordingQuarantineService();
+        var ui = new ReplacingIdentityUiInteraction(original.FullPath, "replacement object B");
+        var identityProvider = new SequenceIdentityProvider(
+            new FileObjectIdentity(1, new string('A', 32)),
+            new FileObjectIdentity(1, new string('A', 32)),
+            new FileObjectIdentity(1, new string('B', 32)));
+        var vm = new MainViewModel(new NullScanner(), repo, quarantine, ui, autoLoadDrives: false,
+            identityProvider: identityProvider);
+        vm.SelectedNode = new DirectoryNodeViewModel("Replacement", dir, false);
+        gate.SetResult(new[] { original });
+        await vm.LastViewOperationTask;
+        vm.SelectedFile = Assert.Single(vm.CurrentFiles);
+
+        await vm.QuarantineSelectedFileAsync();
+
+        Assert.Empty(quarantine.QuarantinedPaths);
+        Assert.Contains("文件对象已变化", vm.StatusMessage);
+        Assert.True(File.Exists(original.FullPath));
+        Assert.Equal("replacement object B", await File.ReadAllTextAsync(original.FullPath));
     }
 
     [Fact]
@@ -138,7 +186,7 @@ public sealed class ReviewFix1Tests : IDisposable
         await vm.QuarantineSelectedFileCommand.ExecuteAsync(null);
         Assert.Single(quarantine.QuarantinedPaths);
         Assert.Equal(fileB1.FullPath, quarantine.QuarantinedPaths[0]);
-        Assert.Equal(fileB1.FullPath, ui.LastQuarantineConfirmedPath);
+        Assert.StartsWith(fileB1.FullPath + "|", ui.LastQuarantineConfirmedPath);
     }
 
     [Fact]
@@ -434,17 +482,42 @@ public sealed class ReviewFix1Tests : IDisposable
         return Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
     }
 
-    private static FileItem MakeFile(string parentDir, string name, long size, DateTime? modifiedUtc = null) => new()
+    private static FileItem MakeFile(string parentDir, string name, long size, DateTime? modifiedUtc = null)
     {
-        Name = name,
-        FullPath = Path.Combine(parentDir, name),
-        ParentPath = parentDir,
-        IsDirectory = false,
-        Size = size,
-        Extension = Path.GetExtension(name).ToLowerInvariant(),
-        CreatedTime = modifiedUtc ?? DateTime.UtcNow,
-        ModifiedTime = modifiedUtc ?? DateTime.UtcNow
-    };
+        Directory.CreateDirectory(parentDir);
+        string path = Path.Combine(parentDir, name);
+        File.WriteAllBytes(path, new byte[checked((int)size)]);
+        DateTime modified = modifiedUtc ?? DateTime.UtcNow;
+        File.SetLastWriteTimeUtc(path, modified);
+        return new FileItem
+        {
+            Name = name,
+            FullPath = path,
+            ParentPath = parentDir,
+            IsDirectory = false,
+            Size = size,
+            Extension = Path.GetExtension(name).ToLowerInvariant(),
+            CreatedTime = modified,
+            ModifiedTime = modified,
+            VolumeSerial = "0000000000000001",
+            FileId = new string('A', 32)
+        };
+    }
+
+    private sealed class FixedIdentityProvider : IFileIdentityProvider
+    {
+        public FileObjectIdentity GetCurrentIdentity(string path) => new(1, new string('A', 32));
+    }
+
+    private sealed class SequenceIdentityProvider(params FileObjectIdentity[] identities) : IFileIdentityProvider
+    {
+        private int _index;
+        public FileObjectIdentity GetCurrentIdentity(string path)
+        {
+            int index = Interlocked.Increment(ref _index) - 1;
+            return identities[Math.Min(index, identities.Length - 1)];
+        }
+    }
 
     private sealed class TestQuarantineDirectoryProvider : IQuarantineDirectoryProvider
     {
@@ -466,7 +539,17 @@ public sealed class ReviewFix1Tests : IDisposable
     private sealed class RecordingQuarantineService : IQuarantineService
     {
         public Task<QuarantineOutcome>? PendingResult { get; init; }
+        public Func<string, FileObjectIdentity>? CurrentIdentityFactory { get; init; }
+        public TaskCompletionSource QuarantineStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<string> QuarantinedPaths { get; } = new();
+        public Task<FileObjectIdentity> GetCurrentIdentityAsync(string fullPath, CancellationToken cancellationToken = default)
+            => Task.FromResult(CurrentIdentityFactory?.Invoke(fullPath) ?? new FileObjectIdentity(1, new string('A', 32)));
+        public Task<QuarantineOutcome> QuarantineAsync(string fullPath, FileObjectIdentity expectedIdentity, CancellationToken cancellationToken = default)
+        {
+            QuarantinedPaths.Add(fullPath);
+            QuarantineStarted.TrySetResult();
+            return PendingResult ?? Task.FromResult(new QuarantineOutcome(QuarantineStatus.Quarantined, "ok"));
+        }
         public Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default)
         {
             QuarantinedPaths.Add(fullPath);
@@ -480,9 +563,30 @@ public sealed class ReviewFix1Tests : IDisposable
             => Task.FromResult(new QuarantineReconcileReport(0, 0, 0, 0, 0, 0, 0));
     }
 
+    private sealed class ReplacingIdentityUiInteraction(string replacementPath, string replacementContent) : IMainUiInteraction
+    {
+        public string? LastQuarantineConfirmedPath { get; private set; }
+        public bool ConfirmDriveRootScan(string targetPath) => false;
+        public bool ConfirmQuarantine(string fullPath)
+        {
+            LastQuarantineConfirmedPath = fullPath;
+            File.WriteAllText(replacementPath, replacementContent);
+            return true;
+        }
+        public bool ConfirmQuarantine(string fullPath, FileObjectIdentity expectedIdentity)
+        {
+            LastQuarantineConfirmedPath = fullPath;
+            File.WriteAllText(replacementPath, replacementContent);
+            return true;
+        }
+        public void ShowCleanupExplorer(string scopePath) { }
+        public void ShowQuarantineWindow() { }
+    }
+
     private sealed class RecordingMainUiInteraction : IMainUiInteraction
     {
         private readonly bool _confirmQuarantine;
+        public int AuditWindowCalls { get; private set; }
         public string? LastQuarantineConfirmedPath { get; private set; }
         public RecordingMainUiInteraction(bool confirmQuarantine) => _confirmQuarantine = confirmQuarantine;
         public bool ConfirmDriveRootScan(string targetPath) => false;
@@ -491,8 +595,14 @@ public sealed class ReviewFix1Tests : IDisposable
             LastQuarantineConfirmedPath = fullPath;
             return _confirmQuarantine;
         }
+        public bool ConfirmQuarantine(string fullPath, FileObjectIdentity expectedIdentity)
+        {
+            LastQuarantineConfirmedPath = $"{fullPath}|{expectedIdentity.FileIdHex}";
+            return _confirmQuarantine;
+        }
         public void ShowCleanupExplorer(string scopePath) { }
         public void ShowQuarantineWindow() { }
+        public void ShowAuditLogWindow() => AuditWindowCalls++;
     }
 
     private sealed class ControllableFileRepository : IFileRepository

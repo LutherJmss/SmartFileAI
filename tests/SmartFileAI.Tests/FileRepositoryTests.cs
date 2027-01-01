@@ -27,6 +27,104 @@ public sealed class FileRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task RecentOperationLogs_FilterOrderTieBreakLimitAndEscapedKeyword()
+    {
+        var baseline = DateTime.UtcNow.AddMinutes(-5);
+        var logs = new[]
+        {
+            new OperationLog { Path = Path.Combine(Path.GetTempPath(), "audit-A_100%.tmp"), Operation = FileOperationType.RecycleDelete,
+                Result = OperationResultType.Success, Time = baseline.AddMinutes(1), ErrorMessage = "historical recycle" },
+            new OperationLog { Path = Path.Combine(Path.GetTempPath(), "audit-B_100%.tmp"), Operation = FileOperationType.Quarantine,
+                Result = OperationResultType.QuarantinePending, Time = baseline.AddMinutes(2), ErrorMessage = "waiting" },
+            new OperationLog { Path = Path.Combine(Path.GetTempPath(), "ordinary.txt"), Operation = FileOperationType.Restore,
+                Result = OperationResultType.QuarantineConflict, Time = baseline.AddMinutes(2), ErrorMessage = "literal % and _ marker" },
+            new OperationLog { Path = Path.Combine(Path.GetTempPath(), "ordinary-4.txt"), Operation = FileOperationType.PermanentDelete,
+                Result = OperationResultType.PermissionDenied, Time = baseline.AddMinutes(3), ErrorMessage = "blocked" }
+        };
+        foreach (var log in logs) await _repository.LogOperationAsync(log);
+
+        var all = await _repository.GetRecentOperationLogsAsync(limit: 99);
+        Assert.Equal(4, all.Count);
+        Assert.Equal(new[] { 4, 3, 2, 1 }, all.Select(row => row.Id)); // timestamp DESC, then Id DESC
+        Assert.Equal(new[] { 4, 3 }, (await _repository.GetRecentOperationLogsAsync(limit: 2)).Select(row => row.Id));
+        Assert.Single(await _repository.GetRecentOperationLogsAsync(operationFilter: FileOperationType.RecycleDelete));
+        Assert.Single(await _repository.GetRecentOperationLogsAsync(resultFilter: OperationResultType.QuarantinePending));
+
+        var escaped = await _repository.GetRecentOperationLogsAsync(pathKeyword: "100%.tmp");
+        Assert.Equal(2, escaped.Count);
+        Assert.Single(await _repository.GetRecentOperationLogsAsync(pathKeyword: "literal % and _"));
+        Assert.Empty(await _repository.GetRecentOperationLogsAsync(pathKeyword: "100X.tmp"));
+
+        var capHigh = await _repository.GetRecentOperationLogsAsync(limit: 2000);
+        Assert.Equal(4, capHigh.Count);
+        var capLow = await _repository.GetRecentOperationLogsAsync(limit: 0);
+        Assert.Single(capLow);
+
+        await _repository.LogOperationAsync(new OperationLog
+        {
+            Path = Path.Combine(Path.GetTempPath(), "backslash-audit.txt"),
+            Operation = FileOperationType.Restore,
+            Result = OperationResultType.Failed,
+            Time = baseline.AddMinutes(4),
+            ErrorMessage = "literal folder\\name marker"
+        });
+        var escapedBackslash = await _repository.GetRecentOperationLogsAsync(pathKeyword: "folder\\name");
+        Assert.Single(escapedBackslash);
+        Assert.Contains("folder\\name", escapedBackslash[0].ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RecentScanHistories_CompletedFilterAndNewestOrdering()
+    {
+        string root = Path.GetTempPath();
+        int oldId = await _repository.RecordScanStartAsync(root);
+        int recentIncompleteId = await _repository.RecordScanStartAsync(root);
+        int recentCompletedId = await _repository.RecordScanStartAsync(root);
+        await _repository.CompleteScanAsync(oldId, 5, 500);
+        await _repository.FinishIncompleteScanAsync(recentIncompleteId, 8, 800);
+        await _repository.CompleteScanAsync(recentCompletedId, 9, 900);
+
+        var all = await _repository.GetRecentScanHistoriesAsync();
+        Assert.Equal(3, all.Count);
+        Assert.Equal(new[] { recentCompletedId, recentIncompleteId, oldId }, all.Select(row => row.Id));
+        Assert.Equal(new[] { recentCompletedId, oldId },
+            (await _repository.GetRecentScanHistoriesAsync(completedOnly: true)).Select(row => row.Id));
+        Assert.Single(await _repository.GetRecentScanHistoriesAsync(limit: 0));
+        Assert.Equal(3, (await _repository.GetRecentScanHistoriesAsync(limit: 1001)).Count);
+    }
+
+    [Fact]
+    public async Task RecentOperationLogs_ClampsMaximumLimitToOneThousand()
+    {
+        var baseTime = DateTime.UtcNow;
+        await using var context = new SmartFileAIDbContext(_dbPath);
+        context.OperationLogs.AddRange(Enumerable.Range(1, 1005).Select(index => new OperationLog
+        {
+            Path = Path.Combine(Path.GetTempPath(), $"limit-{index:D4}.tmp"),
+            Operation = FileOperationType.Quarantine,
+            Result = OperationResultType.Success,
+            Time = baseTime.AddTicks(index)
+        }));
+        await context.SaveChangesAsync();
+
+        var rows = await _repository.GetRecentOperationLogsAsync(limit: 5000);
+        Assert.Equal(1000, rows.Count);
+        Assert.Equal(1005, rows[0].Id);
+        Assert.Equal(6, rows[^1].Id);
+    }
+
+    [Fact]
+    public async Task AuditRepositoryQueries_HonorCancellationToken()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            _repository.GetRecentOperationLogsAsync(cancellationToken: cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            _repository.GetRecentScanHistoriesAsync(cancellationToken: cts.Token));
+    }
+
+    [Fact]
     public async Task BulkInsertOrUpdateAsync_ShouldUpsertByPathCaseInsensitively()
     {
         string parent = Path.Combine(Path.GetTempPath(), "SmartFileAI_Data");

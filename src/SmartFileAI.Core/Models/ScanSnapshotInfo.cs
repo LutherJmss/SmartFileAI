@@ -14,7 +14,7 @@ public sealed record ScanSnapshotInfo(
     public static (string Text, bool IsStale) FormatFreshness(ScanSnapshotInfo? snapshot, DateTime? nowUtc = null)
     {
         if (snapshot is null)
-            return ("该范围尚未完成过完整扫描", true);
+            return ("上次完整扫描：该范围尚未完成过完整扫描", true);
 
         DateTime utcNow = nowUtc ?? DateTime.UtcNow;
         TimeSpan age = utcNow - snapshot.CompletedAtUtc;
@@ -22,13 +22,13 @@ public sealed record ScanSnapshotInfo(
 
         string localStamp = snapshot.CompletedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
         if (age >= StaleThreshold)
-            return ($"索引更新于 {localStamp}（已超过 24 小时，建议重新扫描）", true);
+            return ($"上次完整扫描 {localStamp}（已超过 24 小时，建议重新扫描）", true);
 
         string relative = age.TotalMinutes < 1
             ? "刚刚"
             : age.TotalHours < 1
                 ? $"{(int)age.TotalMinutes} 分钟前"
                 : $"{(int)age.TotalHours} 小时前";
-        return ($"索引更新于 {localStamp}（{relative}）", false);
+        return ($"上次完整扫描 {localStamp}（{relative}）", false);
     }
 }
