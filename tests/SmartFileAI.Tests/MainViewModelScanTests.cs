@@ -2,6 +2,7 @@ using SmartFileAI.Core.Interfaces;
 using SmartFileAI.Core.Models;
 using SmartFileAI.Core.Models.Entities;
 using SmartFileAI.Core.Models.Enums;
+using SmartFileAI.Core.Quarantine;
 using SmartFileAI.Database;
 using SmartFileAI.FileOperations.Quarantine;
 using SmartFileAI.Scanner;
@@ -129,6 +130,8 @@ public sealed class MainViewModelScanTests : IDisposable
 
         Assert.Equal(ScanState.PartiallyCompleted, vm.ScanState);
         Assert.Equal(1, vm.ScanReadErrorCount);
+        Assert.Equal(1, vm.ScanReadErrorPathCount);
+        Assert.Equal("读取失败事件 1 次，涉及 1 个不同路径", vm.ScanReadErrorSummaryText);
         Assert.Equal("AccessDenied", Assert.Single(vm.ScanReadErrorDetails).Category);
         Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
         Assert.Equal(1, vm.ScannedFileCount);
@@ -136,7 +139,7 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.Equal(new FileInfo(filePath).Length, vm.ScannedTotalBytes);
         Assert.Equal(new FileInfo(filePath).Length, vm.IndexedTotalBytes);
         Assert.Contains("部分完成", vm.StatusMessage);
-        Assert.Contains("1 次可恢复读取失败事件", vm.StatusMessage);
+        Assert.Contains("读取失败事件 1 次，涉及 1 个不同路径", vm.StatusMessage);
         Assert.True(vm.HasScanReadErrors);
         Assert.Single(vm.ScanReadErrorDetails);
         Assert.Contains("可查看详情或重试", vm.StatusMessage);
@@ -177,7 +180,7 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.Equal(ScanState.Failed, vm.ScanState);
         Assert.Contains("索引写入失败", vm.StatusMessage);
         Assert.Contains("已写入 1,000 个文件", vm.StatusMessage);
-        Assert.Contains("另有 1 次可恢复读取失败事件", vm.StatusMessage);
+        Assert.Contains("读取失败事件 1 次，涉及 1 个不同路径", vm.StatusMessage);
         Assert.Equal(1001, vm.ScannedFileCount);
         Assert.Equal(1000, vm.IndexedFileCount);
         Assert.Equal(1001 * 12, vm.ScannedTotalBytes);
@@ -207,7 +210,7 @@ public sealed class MainViewModelScanTests : IDisposable
 
         Assert.Equal(ScanState.Failed, vm.ScanState);
         Assert.Equal(2, vm.ScanReadErrorCount);
-        Assert.Contains("另有 2 次可恢复读取失败事件", vm.StatusMessage);
+        Assert.Contains("读取失败事件 2 次，涉及 2 个不同路径", vm.StatusMessage);
         Assert.Equal(2, vm.ScanReadErrorDetails.Count);
         Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
         Assert.Equal(2000, vm.ScannedFileCount);
@@ -253,6 +256,176 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.False(history.IsCompleted);
         Assert.Equal(1000, history.FileCount);
         Assert.Equal(1000 * 12, history.TotalSizeBytes);
+    }
+
+    [Fact]
+    public async Task RepeatedReadFailuresOnOnePath_AreTwoEventsAndOneDistinctPathInViewModel()
+    {
+        string target = MakeDirectory("duplicate-read-error-path");
+        string denied = Path.Combine(target, "denied");
+        string readable = Path.Combine(target, "readable");
+        Directory.CreateDirectory(denied);
+        Directory.CreateDirectory(readable);
+        await File.WriteAllTextAsync(Path.Combine(readable, "readable.txt"), "readable");
+        using var repository = new FileRepository(_dbPath);
+        var scanner = new NormalScanner(
+            dir => string.Equals(dir.FullName, target, StringComparison.OrdinalIgnoreCase)
+                ? new[] { new DirectoryInfo(denied), new DirectoryInfo(readable) }
+                : string.Equals(dir.FullName, denied, StringComparison.OrdinalIgnoreCase)
+                    ? throw new UnauthorizedAccessException("synthetic directory enumeration denial")
+                    : dir.EnumerateDirectories(),
+            dir => string.Equals(dir.FullName, denied, StringComparison.OrdinalIgnoreCase)
+                ? throw new UnauthorizedAccessException("synthetic file enumeration denial")
+                : dir.EnumerateFiles(),
+            entry => entry.Attributes);
+        var vm = CreateViewModel(scanner, repository, target);
+        await vm.LastViewOperationTask;
+
+        await vm.StartScanAsync();
+
+        Assert.Equal(ScanState.PartiallyCompleted, vm.ScanState);
+        Assert.Equal(2, vm.ScanReadErrorCount);
+        Assert.Equal(1, vm.ScanReadErrorPathCount);
+        Assert.Equal(2, vm.ScanReadErrorDetails.Count);
+        Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
+        Assert.Contains("读取失败事件 2 次，涉及 1 个不同路径", vm.StatusMessage);
+        Assert.Contains("读取失败事件 2 次，涉及 1 个不同路径", vm.ScanReadErrorSummaryText);
+    }
+
+    [Fact]
+    public async Task TruncatedLegacyErrorDetails_DoNotClaimExactDistinctPathCount()
+    {
+        string target = MakeDirectory("unknown-distinct-path-count");
+        using var repository = new FileRepository(_dbPath);
+        var vm = CreateViewModel(new WarningBeforeItemsScanner(CreateSyntheticFiles(target, 1),
+            readErrorCount: 120, includeDistinctPathCount: false), repository, target);
+        await vm.LastViewOperationTask;
+
+        await vm.StartScanAsync();
+
+        Assert.Equal(120, vm.ScanReadErrorCount);
+        Assert.Equal(-1, vm.ScanReadErrorPathCount);
+        Assert.Equal(100, vm.ScanReadErrorDetails.Count);
+        Assert.Equal(20, vm.OmittedScanReadErrorDetailCount);
+        Assert.Contains("不同路径数不可用", vm.ScanReadErrorSummaryText);
+        Assert.Contains("不同路径数不可用", vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task MainViewModel_RejectsSameContentReplacementWithDifferentFileId()
+    {
+        string target = MakeDirectory("single-replacement-same-content");
+        string path = Path.Combine(target, "candidate.bin");
+        byte[] content = System.Text.Encoding.UTF8.GetBytes("same-content-" + Guid.NewGuid().ToString("N"));
+        await File.WriteAllBytesAsync(path, content);
+        using var repository = new FileRepository(_dbPath);
+        using var quarantineRepository = new QuarantineRepository(_dbPath);
+        var identityProvider = new WindowsFileIdentityProvider();
+        var quarantine = new QuarantineService(quarantineRepository, repository,
+            new TestQuarantineDirectoryProvider(Path.Combine(target, ".smartfileai-quarantine")));
+        var vm = new MainViewModel(new NormalScanner(identityProvider), repository, quarantine,
+            autoLoadDrives: false, identityProvider: identityProvider)
+        {
+            SelectedNode = new DirectoryNodeViewModel(Path.GetFileName(target), target, false)
+        };
+        await vm.LastViewOperationTask;
+        await vm.StartScanAsync();
+        var indexedA = Assert.Single(vm.CurrentFiles, item => !item.IsDirectory);
+        var identityA = Assert.IsType<FileObjectIdentity>(FileObjectIdentity.FromPersisted(indexedA.VolumeSerial, indexedA.FileId));
+
+        string replacement = Path.Combine(target, "replacement.bin");
+        await File.WriteAllBytesAsync(replacement, content);
+        File.Move(replacement, path, overwrite: true);
+        var identityB = identityProvider.GetCurrentIdentity(path);
+        Assert.Equal(content.Length, new FileInfo(path).Length);
+        Assert.Equal(content, await File.ReadAllBytesAsync(path));
+        Assert.False(identityA.IsSameObject(identityB));
+        Assert.NotEqual(identityA.FileIdHex, identityB.FileIdHex);
+
+        vm.SelectedFile = indexedA;
+        await vm.QuarantineSelectedFileAsync();
+
+        Assert.Contains("对象与扫描索引记录不一致", vm.StatusMessage);
+        Assert.True(File.Exists(path));
+        Assert.Equal(content, await File.ReadAllBytesAsync(path));
+        Assert.Empty(await quarantineRepository.GetItemsAsync());
+    }
+
+    [Fact]
+    public async Task CompletedPartialZeroErrorCancelAndFailure_PreserveLastCompleteSnapshotAndClearCancelState()
+    {
+        string target = MakeDirectory("repeated-states");
+        string readable = Path.Combine(target, "readable.txt");
+        await File.WriteAllTextAsync(readable, "readable");
+        using var repository = new FileRepository(_dbPath);
+        var blockingScanner = new BlockingScanner();
+        var fatalScanner = new NormalScanner(
+            _ => throw new InvalidOperationException("synthetic final fatal failure"),
+            dir => dir.EnumerateFiles(), entry => entry.Attributes);
+        var scanner = new SequencedScanner(
+            new NormalScanner(),
+            ScannerWithDeniedDirectoryEnumeration(target),
+            blockingScanner,
+            fatalScanner);
+        var vm = CreateViewModel(scanner, repository, target);
+        await vm.LastViewOperationTask;
+
+        await vm.StartScanAsync();
+        Assert.Equal(ScanState.Completed, vm.ScanState);
+        var firstComplete = await repository.GetLatestCompletedScanAsync(target);
+        Assert.NotNull(firstComplete);
+        Assert.Equal(1, firstComplete.FileCount);
+        string completeFreshnessText = vm.IndexFreshnessText;
+        Assert.Equal(0, vm.ScanReadErrorCount);
+        Assert.Equal(0, vm.ScanReadErrorPathCount);
+        Assert.Empty(vm.ScanReadErrorDetails);
+        Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
+        Assert.Equal(string.Empty, vm.ScanReadErrorSummaryText);
+
+        await vm.StartScanAsync();
+        Assert.Equal(ScanState.PartiallyCompleted, vm.ScanState);
+        Assert.Equal(1, vm.ScanReadErrorCount);
+        Assert.Equal(1, vm.ScanReadErrorPathCount);
+        Assert.Single(vm.ScanReadErrorDetails);
+        Assert.Contains("读取失败事件 1 次，涉及 1 个不同路径", vm.ScanReadErrorSummaryText);
+        Assert.Equal(firstComplete.CompletedAtUtc,
+            (await repository.GetLatestCompletedScanAsync(target))!.CompletedAtUtc);
+        Assert.Equal(completeFreshnessText, vm.IndexFreshnessText);
+
+        Task cancelledScan = vm.StartScanAsync();
+        await blockingScanner.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.CancelScan();
+        await cancelledScan.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(ScanState.Cancelled, vm.ScanState);
+        Assert.Equal(0, vm.ScanReadErrorCount);
+        Assert.Equal(0, vm.ScanReadErrorPathCount);
+        Assert.Empty(vm.ScanReadErrorDetails);
+        Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
+        Assert.Equal(string.Empty, vm.ScanReadErrorSummaryText);
+        Assert.False(vm.HasScanReadErrors);
+        Assert.Contains("统计为取消前数据", vm.StatusMessage);
+        var afterCancel = await repository.GetLatestCompletedScanAsync(target);
+        Assert.Equal(firstComplete.CompletedAtUtc, afterCancel!.CompletedAtUtc);
+        Assert.Equal(completeFreshnessText, vm.IndexFreshnessText);
+
+        await vm.StartScanAsync();
+        Assert.Equal(ScanState.Failed, vm.ScanState);
+        Assert.Contains("synthetic final fatal failure", vm.StatusMessage);
+        Assert.Equal(0, vm.ScanReadErrorCount);
+        Assert.Equal(0, vm.ScanReadErrorPathCount);
+        Assert.Empty(vm.ScanReadErrorDetails);
+        Assert.Equal(0, vm.OmittedScanReadErrorDetailCount);
+        Assert.Equal(string.Empty, vm.ScanReadErrorSummaryText);
+        var afterFailure = await repository.GetLatestCompletedScanAsync(target);
+        Assert.Equal(firstComplete.CompletedAtUtc, afterFailure!.CompletedAtUtc);
+        Assert.Equal(firstComplete.FileCount, afterFailure.FileCount);
+        Assert.Equal(firstComplete.TotalSizeBytes, afterFailure.TotalSizeBytes);
+        Assert.Equal(completeFreshnessText, vm.IndexFreshnessText);
+
+        await using var context = new SmartFileAIDbContext(_dbPath);
+        Assert.Equal(4, context.ScanHistories.Count());
+        Assert.Single(context.ScanHistories.Where(history => history.IsCompleted));
+        Assert.Equal(3, context.ScanHistories.Count(history => !history.IsCompleted && history.EndTime != null));
     }
 
     [Fact]
@@ -363,6 +536,7 @@ public sealed class MainViewModelScanTests : IDisposable
         Assert.Equal(ScanState.Failed, deniedVm.ScanState);
         Assert.Contains("没有可用结果", deniedVm.StatusMessage);
         Assert.True(deniedVm.ScanReadErrorCount >= 1);
+        Assert.Equal(1, deniedVm.ScanReadErrorPathCount);
         Assert.True(deniedVm.HasScanReadErrors);
         Assert.NotEmpty(deniedVm.ScanReadErrorDetails);
 
@@ -501,28 +675,43 @@ public sealed class MainViewModelScanTests : IDisposable
         }
     }
 
-    private sealed class WarningBeforeItemsScanner(IReadOnlyList<FileItem> items, long readErrorCount) : IFileScanner
+    private sealed class WarningBeforeItemsScanner(IReadOnlyList<FileItem> items, long readErrorCount,
+        bool reportDistinctPaths = true, bool includeDistinctPathCount = true) : IFileScanner
     {
         public async IAsyncEnumerable<FileItem> ScanDirectoryAsync(string rootPath,
             IProgress<ScanProgressReport>? progress = null,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            var details = Enumerable.Range(0, checked((int)readErrorCount))
-                .Select(index => new ScanReadErrorDetail(Path.Combine(rootPath, $"denied-{index}.tmp"),
-                    "AccessDenied", "synthetic access denied", "无需提升权限；检查读取权限。"))
+            long distinctPathCount = Math.Min(readErrorCount, 120);
+            long retainedPathCount = Math.Min(readErrorCount, 100);
+            var allPaths = Enumerable.Range(0, checked((int)Math.Max(distinctPathCount, retainedPathCount)))
+                .Select(index => Path.Combine(rootPath, $"denied-{index}.tmp")).ToArray();
+            var details = Enumerable.Range(0, checked((int)Math.Min(readErrorCount, 100)))
+                .Select(index => new ScanReadErrorDetail(allPaths[index], "AccessDenied", "synthetic access denied",
+                    "无需提升权限；检查读取权限。"))
                 .ToArray();
-            progress?.Report(new ScanProgressReport(rootPath, 0, 1, 0,
-                $"扫描不完整：已遇到 {readErrorCount} 次可恢复读取失败事件。", readErrorCount, 0,
-                ReadErrorDetails: details));
+            progress?.Report(includeDistinctPathCount
+                ? new ScanProgressReport(rootPath, 0, 1, 0,
+                    $"扫描不完整：已遇到 {readErrorCount} 次可恢复读取失败事件。", readErrorCount, 0,
+                    ReadErrorDetails: details, OmittedReadErrorDetailCount: readErrorCount - details.Length,
+                    DistinctReadErrorPathCount: reportDistinctPaths ? distinctPathCount : -1)
+                : new ScanProgressReport(rootPath, 0, 1, 0,
+                    $"扫描不完整：已遇到 {readErrorCount} 次可恢复读取失败事件。", readErrorCount, 0,
+                    ReadErrorDetails: details, OmittedReadErrorDetailCount: readErrorCount - details.Length));
             foreach (var item in items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 yield return item;
             }
             await Task.Yield();
-            throw new IncompleteScanException($"扫描不完整：遇到 {readErrorCount} 次可恢复读取失败事件。",
-                new UnauthorizedAccessException("synthetic unreadable branch"), readErrorCount,
-                items.Count, items.Count, 1, items.Sum(item => item.Size), details);
+            throw includeDistinctPathCount
+                ? new IncompleteScanException($"扫描不完整：遇到 {readErrorCount} 次可恢复读取失败事件。",
+                    new UnauthorizedAccessException("synthetic unreadable branch"), readErrorCount,
+                    items.Count, items.Count, 1, items.Sum(item => item.Size), details, readErrorCount - details.Length,
+                    reportDistinctPaths ? distinctPathCount : -1)
+                : new IncompleteScanException($"扫描不完整：遇到 {readErrorCount} 次可恢复读取失败事件。",
+                    new UnauthorizedAccessException("synthetic unreadable branch"), readErrorCount,
+                    items.Count, items.Count, 1, items.Sum(item => item.Size), details, readErrorCount - details.Length);
         }
     }
 
@@ -571,8 +760,12 @@ public sealed class MainViewModelScanTests : IDisposable
                 yield return item;
             }
             await Task.Yield();
+            string deniedPath = Path.Combine(Path.GetDirectoryName(items[0].FullPath)!, "denied");
+            var detail = new ScanReadErrorDetail(deniedPath, "AccessDenied", "synthetic access denied",
+                "检查读取权限后重试。");
             throw new IncompleteScanException("扫描不完整：遇到 1 项读取错误。",
-                new UnauthorizedAccessException("synthetic unreadable branch"), 1, items.Count, items.Count, 1, items.Sum(item => item.Size));
+                new UnauthorizedAccessException("synthetic unreadable branch"), 1, items.Count, items.Count, 1,
+                items.Sum(item => item.Size), new[] { detail }, distinctReadErrorPathCount: 1);
         }
     }
 
@@ -673,6 +866,11 @@ public sealed class MainViewModelScanTests : IDisposable
             await Task.Delay(Timeout.Infinite, cancellationToken);
             yield break;
         }
+    }
+
+    private sealed class TestQuarantineDirectoryProvider(string path) : IQuarantineDirectoryProvider
+    {
+        public string GetQuarantineRoot(string volumeRoot) => path;
     }
 
     private sealed class NullQuarantineService : IQuarantineService

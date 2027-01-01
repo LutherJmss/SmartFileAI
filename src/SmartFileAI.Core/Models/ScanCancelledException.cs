@@ -10,10 +10,12 @@ public sealed class ScanCancelledException : OperationCanceledException
     public long ReadErrorCount { get; }
     public IReadOnlyList<ScanReadErrorDetail> ReadErrorDetails { get; }
     public long OmittedReadErrorDetailCount { get; }
+    public long DistinctReadErrorPathCount { get; }
 
     public ScanCancelledException(CancellationToken cancellationToken, long scannedItemsCount, long scannedFilesCount,
         long scannedDirectoriesCount, long totalScannedSizeBytes, long readErrorCount,
-        IReadOnlyList<ScanReadErrorDetail>? readErrorDetails = null, long omittedReadErrorDetailCount = 0)
+        IReadOnlyList<ScanReadErrorDetail>? readErrorDetails = null, long omittedReadErrorDetailCount = 0,
+        long distinctReadErrorPathCount = -1)
         : base("The scan was cancelled.", cancellationToken)
     {
         ScannedItemsCount = scannedItemsCount;
@@ -23,5 +25,10 @@ public sealed class ScanCancelledException : OperationCanceledException
         ReadErrorCount = readErrorCount;
         ReadErrorDetails = Array.AsReadOnly((readErrorDetails ?? Array.Empty<ScanReadErrorDetail>()).ToArray());
         OmittedReadErrorDetailCount = omittedReadErrorDetailCount;
+        DistinctReadErrorPathCount = distinctReadErrorPathCount >= 0
+            ? distinctReadErrorPathCount
+            : ReadErrorDetails.Count == readErrorCount
+                ? ReadErrorDetails.Select(detail => detail.Path).Distinct(StringComparer.OrdinalIgnoreCase).LongCount()
+                : readErrorCount <= 1 ? readErrorCount : -1;
     }
 }

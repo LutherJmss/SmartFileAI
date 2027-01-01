@@ -59,10 +59,13 @@ public partial class MainViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ScopeDisplayPath), nameof(HasScopePath), nameof(ScopeHint))]
     private string? _lastScanTarget;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ScopeHint))]
+    [NotifyPropertyChangedFor(nameof(ScopeHint), nameof(ScanReadErrorSummaryText))]
     private long _scanReadErrorCount;
     public bool HasScanReadErrors => ScanReadErrorCount > 0;
     partial void OnScanReadErrorCountChanged(long value) => OnPropertyChanged(nameof(HasScanReadErrors));
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ScanReadErrorSummaryText))]
+    private long _scanReadErrorPathCount;
     [ObservableProperty] private long _scannedItemCount;
     [ObservableProperty] private string _scanMetricsLabel = "本次扫描 · 尚无结果";
     [ObservableProperty] private string _indexFreshnessText = "索引新鲜度：尚未选择范围";
@@ -81,6 +84,7 @@ public partial class MainViewModel : ObservableObject
     private long _omittedScanReadErrorDetailCount;
     public bool HasOmittedScanReadErrorDetails => OmittedScanReadErrorDetailCount > 0;
     public string OmittedScanReadErrorDetailText => $"另有 {OmittedScanReadErrorDetailCount:N0} 条失败详情未保留";
+    public string ScanReadErrorSummaryText => FormatReadErrorSummary(ScanReadErrorCount, ScanReadErrorPathCount);
     [ObservableProperty] private long _scannedFileCount;
     [ObservableProperty] private long _scannedDirCount;
     [ObservableProperty] private long _scannedTotalBytes;
@@ -544,6 +548,7 @@ public partial class MainViewModel : ObservableObject
         var token = _scanCts.Token;
         LastScanTarget = targetPath;
         ScanReadErrorCount = 0;
+        ScanReadErrorPathCount = 0;
         ScanReadErrorDetails = Array.Empty<ScanReadErrorDetail>();
         OmittedScanReadErrorDetailCount = 0;
         IsScanReadErrorDetailsExpanded = false;
@@ -594,12 +599,13 @@ public partial class MainViewModel : ObservableObject
                 await FinishScanHistoryAsync(scanHistoryId, isCompleted: false,
                     persistenceError.PersistedFilesCount, persistenceError.PersistedSizeBytes);
                 ScanState = ScanState.Failed;
-                string readErrorNote = persistenceError.ReadErrorCount > 0
-                    ? $"扫描阶段另有 {persistenceError.ReadErrorCount:N0} 次可恢复读取失败事件。"
-                    : string.Empty;
+                ScanReadErrorCount = persistenceError.ReadErrorCount;
+                ScanReadErrorPathCount = ResolveReadErrorPathCount(persistenceError.ReadErrorCount,
+                    persistenceError.DistinctReadErrorPathCount, persistenceError.ReadErrorDetails);
                 ScanReadErrorDetails = persistenceError.ReadErrorDetails;
                 OmittedScanReadErrorDetailCount = persistenceError.OmittedReadErrorDetailCount;
-                StatusMessage = $"索引写入失败；已写入 {persistenceError.PersistedFilesCount:N0} 个文件。{readErrorNote}{persistenceError.Message} 可重新扫描。";
+                string readErrorNote = FormatReadErrorSummary(persistenceError.ReadErrorCount, ScanReadErrorPathCount);
+                StatusMessage = $"索引写入失败；已写入 {persistenceError.PersistedFilesCount:N0} 个文件。{(string.IsNullOrEmpty(readErrorNote) ? string.Empty : readErrorNote + "。")}{persistenceError.Message} 可重新扫描。";
             }
             else if (execution.Error is IncompleteScanException incomplete)
             {
@@ -607,14 +613,22 @@ public partial class MainViewModel : ObservableObject
                 if (incomplete.ScannedItemsCount > 0)
                 {
                     ScanState = ScanState.PartiallyCompleted;
-                    StatusMessage = $"部分完成：遇到 {incomplete.ReadErrorCount:N0} 次可恢复读取失败事件。可查看详情或重试。";
+                    ScanReadErrorCount = incomplete.ReadErrorCount;
+                    ScanReadErrorPathCount = ResolveReadErrorPathCount(incomplete.ReadErrorCount,
+                        incomplete.DistinctReadErrorPathCount, incomplete.ReadErrorDetails);
+                    StatusMessage = $"部分完成：{FormatReadErrorSummary(incomplete.ReadErrorCount, ScanReadErrorPathCount)}。可查看详情或重试。";
                     ScanReadErrorDetails = incomplete.ReadErrorDetails;
                     OmittedScanReadErrorDetailCount = incomplete.OmittedReadErrorDetailCount;
                 }
                 else
                 {
                     ScanState = ScanState.Failed;
-                    StatusMessage = $"扫描失败：没有可用结果，遇到 {incomplete.ReadErrorCount:N0} 次可恢复读取失败事件。可查看详情后重试。";
+                    ScanReadErrorCount = incomplete.ReadErrorCount;
+                    ScanReadErrorPathCount = ResolveReadErrorPathCount(incomplete.ReadErrorCount,
+                        incomplete.DistinctReadErrorPathCount, incomplete.ReadErrorDetails);
+                    ScanReadErrorDetails = incomplete.ReadErrorDetails;
+                    OmittedScanReadErrorDetailCount = incomplete.OmittedReadErrorDetailCount;
+                    StatusMessage = $"扫描失败：没有可用结果，{FormatReadErrorSummary(incomplete.ReadErrorCount, ScanReadErrorPathCount)}。可查看详情后重试。";
                 }
             }
             else if (execution.Error is OperationCanceledException)
@@ -623,18 +637,22 @@ public partial class MainViewModel : ObservableObject
                 ScanState = ScanState.Cancelled;
                 if (execution.Error is ScanCancelledException cancelled)
                 {
+                    ScanReadErrorCount = cancelled.ReadErrorCount;
+                    ScanReadErrorPathCount = ResolveReadErrorPathCount(cancelled.ReadErrorCount,
+                        cancelled.DistinctReadErrorPathCount, cancelled.ReadErrorDetails);
                     ScanReadErrorDetails = cancelled.ReadErrorDetails;
                     OmittedScanReadErrorDetailCount = cancelled.OmittedReadErrorDetailCount;
                 }
                 StatusMessage = ScanReadErrorCount > 0
-                    ? $"扫描已取消；统计为取消前数据，遇到 {ScanReadErrorCount:N0} 次可恢复读取失败事件，可查看详情后重试。"
+                    ? $"扫描已取消；统计为取消前数据。{FormatReadErrorSummary(ScanReadErrorCount, ScanReadErrorPathCount)}，可查看详情后重试。"
                     : "扫描已取消；统计为取消前数据。列表可能含旧索引结果。可再次扫描重试。";
             }
             else
             {
                 await FinishScanHistoryAsync(scanHistoryId, isCompleted: false, execution.PersistedFilesCount, execution.PersistedSizeBytes);
                 ScanState = ScanState.Failed;
-                StatusMessage = $"扫描失败：{execution.Error.Message}";
+                string readErrorSummary = FormatReadErrorSummary(ScanReadErrorCount, ScanReadErrorPathCount);
+                StatusMessage = $"扫描失败：{execution.Error.Message}{(string.IsNullOrEmpty(readErrorSummary) ? string.Empty : "；" + readErrorSummary)}";
             }
             terminalStatus = StatusMessage;
         }
@@ -707,7 +725,8 @@ public partial class MainViewModel : ObservableObject
                         scanError = new ScanCancelledException(cancellationToken, yieldedItems, yieldedFiles,
                             capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
                             capture.LatestReport.ReadErrorCount, capture.LatestReport.ReadErrorDetails,
-                            capture.LatestReport.OmittedReadErrorDetailCount);
+                            capture.LatestReport.OmittedReadErrorDetailCount,
+                            capture.LatestReport.DistinctReadErrorPathCount);
                         break;
                     }
                     catch (Exception persistenceError)
@@ -716,13 +735,15 @@ public partial class MainViewModel : ObservableObject
                             ? new IncompleteScanException("扫描读取存在跳过项。", null,
                                 capture.LatestReport.ReadErrorCount, yieldedItems, yieldedFiles,
                                 capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
-                                capture.LatestReport.ReadErrorDetails, capture.LatestReport.OmittedReadErrorDetailCount)
+                                capture.LatestReport.ReadErrorDetails, capture.LatestReport.OmittedReadErrorDetailCount,
+                                capture.LatestReport.DistinctReadErrorPathCount)
                             : null;
                         buffer.Clear(); // The repository owns transaction rollback; don't retry a failed batch implicitly.
                         throw new ScanPersistenceException(persistenceError, scanFailure,
                             persistedFiles, persistedDirectories, persistedBytes,
                             capture.LatestReport.ReadErrorCount, capture.LatestReport.ReadErrorDetails,
-                            capture.LatestReport.OmittedReadErrorDetailCount);
+                            capture.LatestReport.OmittedReadErrorDetailCount,
+                            capture.LatestReport.DistinctReadErrorPathCount);
                     }
                 }
             }
@@ -771,9 +792,15 @@ public partial class MainViewModel : ObservableObject
                         ScanCancelledException cancelled => cancelled.OmittedReadErrorDetailCount,
                         _ => capture.LatestReport.OmittedReadErrorDetailCount
                     };
+                    long distinctReadErrorPathCount = scanError switch
+                    {
+                        IncompleteScanException incomplete => incomplete.DistinctReadErrorPathCount,
+                        ScanCancelledException cancelled => cancelled.DistinctReadErrorPathCount,
+                        _ => capture.LatestReport.DistinctReadErrorPathCount
+                    };
                     scanError = new ScanPersistenceException(persistenceError, scanError,
                         persistedFiles, persistedDirectories, persistedBytes, readErrorCount,
-                        readErrorDetails, omittedDetails);
+                        readErrorDetails, omittedDetails, distinctReadErrorPathCount);
                 }
 
         }
@@ -783,17 +810,19 @@ public partial class MainViewModel : ObservableObject
             IncompleteScanException incomplete => new ScanProgressReport(targetPath, incomplete.ScannedFilesCount,
                 incomplete.ScannedDirectoriesCount, incomplete.TotalScannedSizeBytes, incomplete.Message,
                 incomplete.ReadErrorCount, incomplete.ScannedItemsCount,
-                ReadErrorDetails: incomplete.ReadErrorDetails, OmittedReadErrorDetailCount: incomplete.OmittedReadErrorDetailCount),
+                ReadErrorDetails: incomplete.ReadErrorDetails, OmittedReadErrorDetailCount: incomplete.OmittedReadErrorDetailCount,
+                DistinctReadErrorPathCount: incomplete.DistinctReadErrorPathCount),
             ScanCancelledException cancelled => new ScanProgressReport(targetPath, cancelled.ScannedFilesCount,
                 cancelled.ScannedDirectoriesCount, cancelled.TotalScannedSizeBytes, null,
                 cancelled.ReadErrorCount, cancelled.ScannedItemsCount,
                 persistedFiles, persistedDirectories, persistedBytes,
-                cancelled.ReadErrorDetails, cancelled.OmittedReadErrorDetailCount),
+                cancelled.ReadErrorDetails, cancelled.OmittedReadErrorDetailCount, cancelled.DistinctReadErrorPathCount),
             ScanPersistenceException persistenceFailure => new ScanProgressReport(targetPath, yieldedFiles,
                 capture.LatestReport.ScannedDirectoriesCount, yieldedBytes,
                 persistenceFailure.Message, persistenceFailure.ReadErrorCount, yieldedItems,
                 persistedFiles, persistedDirectories, persistedBytes,
-                persistenceFailure.ReadErrorDetails, persistenceFailure.OmittedReadErrorDetailCount),
+                persistenceFailure.ReadErrorDetails, persistenceFailure.OmittedReadErrorDetailCount,
+                persistenceFailure.DistinctReadErrorPathCount),
             _ => capture.LatestReport with
             {
                 ScannedFilesCount = yieldedFiles,
@@ -826,6 +855,22 @@ public partial class MainViewModel : ObservableObject
         catch { }
     }
 
+    private static long ResolveReadErrorPathCount(long eventCount, long distinctPathCount,
+        IReadOnlyList<ScanReadErrorDetail> details)
+    {
+        if (distinctPathCount >= 0) return distinctPathCount;
+        if (details.Count == eventCount)
+            return details.Select(detail => detail.Path).Distinct(StringComparer.OrdinalIgnoreCase).LongCount();
+        return eventCount <= 1 ? eventCount : -1;
+    }
+
+    private static string FormatReadErrorSummary(long eventCount, long distinctPathCount)
+        => eventCount <= 0
+            ? string.Empty
+            : distinctPathCount >= 0
+                ? $"读取失败事件 {eventCount:N0} 次，涉及 {distinctPathCount:N0} 个不同路径"
+                : $"读取失败事件 {eventCount:N0} 次（不同路径数不可用）";
+
     private void ApplyScanReport(ScanProgressReport report)
     {
         ScannedFileCount = report.ScannedFilesCount;
@@ -836,6 +881,8 @@ public partial class MainViewModel : ObservableObject
         if (report.ReadErrorDetails is { Count: > 0 })
             ScanReadErrorDetails = report.ReadErrorDetails;
         OmittedScanReadErrorDetailCount = report.OmittedReadErrorDetailCount;
+        ScanReadErrorPathCount = ResolveReadErrorPathCount(report.ReadErrorCount,
+            report.DistinctReadErrorPathCount, report.ReadErrorDetails ?? Array.Empty<ScanReadErrorDetail>());
         IndexedFileCount = report.IndexedFilesCount;
         IndexedTotalBytes = report.IndexedSizeBytes;
     }

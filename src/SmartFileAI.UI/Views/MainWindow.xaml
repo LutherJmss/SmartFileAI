@@ -86,7 +86,7 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,16,6">
                         <TextBlock Text="02 · 扫描范围" FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Bold"
                                    Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
-                        <Border Margin="0,0,6,0" AutomationProperties.AutomationId="ScanStateBadge">
+                        <Border Margin="0,0,6,0">
                             <Border.Style>
                                 <Style TargetType="Border" BasedOn="{StaticResource DeckBadge}">
                                     <Style.Triggers>
@@ -113,7 +113,7 @@
                                     </Style.Triggers>
                                 </Style>
                             </Border.Style>
-                            <TextBlock>
+                            <TextBlock AutomationProperties.AutomationId="ScanStateBadge">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="Text" Value="就绪" />
@@ -273,26 +273,39 @@
                         </Border>
                         <StackPanel Grid.Row="2" Margin="0,5,0,0">
                             <Button Content="查看读取失败详情" Command="{Binding ToggleScanReadErrorDetailsCommand}"
+                                    Style="{StaticResource DeckGhostButton}"
                                     Visibility="{Binding HasScanReadErrors, Converter={StaticResource BoolToVisConverter}}"
                                     AutomationProperties.AutomationId="ScanReadErrorDetailsButton" HorizontalAlignment="Left" />
-                                    <TextBlock Text="{Binding OmittedScanReadErrorDetailText}" Style="{StaticResource DeckLabelText}"
+                            <TextBlock Text="{Binding ScanReadErrorSummaryText}" Style="{StaticResource DeckLabelText}"
+                                       Visibility="{Binding HasScanReadErrors, Converter={StaticResource BoolToVisConverter}}"
+                                       TextWrapping="Wrap" AutomationProperties.AutomationId="ScanReadErrorSummary" />
+                            <TextBlock Text="{Binding OmittedScanReadErrorDetailText}" Style="{StaticResource DeckLabelText}"
                                        Visibility="{Binding HasOmittedScanReadErrorDetails, Converter={StaticResource BoolToVisConverter}}"
                                        TextWrapping="Wrap" />
 
-                            <ItemsControl ItemsSource="{Binding ScanReadErrorDetails}"
-                                          Visibility="{Binding IsScanReadErrorDetailsExpanded, Converter={StaticResource BoolToVisConverter}}"
-                                          MaxHeight="110" AutomationProperties.AutomationId="ScanReadErrorDetails">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Margin="0,2,0,2">
-                                            <TextBlock Text="{Binding Path}" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding Category}" Style="{StaticResource DeckLabelText}" />
-                                            <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding SuggestedAction}" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                            <Border Background="{StaticResource DeckSurfaceBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
+                                    BorderThickness="1" CornerRadius="4" Padding="8"
+                                    Visibility="{Binding IsScanReadErrorDetailsExpanded, Converter={StaticResource BoolToVisConverter}}">
+                                <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto"
+                                              AutomationProperties.AutomationId="ScanReadErrorDetailsScrollViewer">
+                                    <ItemsControl ItemsSource="{Binding ScanReadErrorDetails}"
+                                                  AutomationProperties.AutomationId="ScanReadErrorDetails">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Margin="0,2,0,2">
+                                                    <TextBlock Text="{Binding Path}" Foreground="{StaticResource DeckTextPrimaryBrush}"
+                                                               TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding Category}" Style="{StaticResource DeckLabelText}" />
+                                                    <TextBlock Text="{Binding Message}" Foreground="{StaticResource DeckTextSecondaryBrush}"
+                                                               TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding SuggestedAction}" Foreground="{StaticResource DeckTextSecondaryBrush}"
+                                                               TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Border>
                         </StackPanel>
                     </Grid>
                 </Grid>

@@ -73,6 +73,7 @@ public sealed class NormalScanner : IFileScanner
         const int ReadErrorDetailLimit = 100;
         long warningCount = 0;
         long omittedReadErrorDetailCount = 0;
+        var readErrorPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var readErrorDetails = new List<ScanReadErrorDetail>(ReadErrorDetailLimit);
         Exception? firstFailure = null;
         string lastScannedDirectory = normalizedRoot;
@@ -81,8 +82,9 @@ public sealed class NormalScanner : IFileScanner
 
         ScanProgressReport CreateProgressReport(string path)
             => new(path, scannedFiles, scannedDirs, totalSize,
-                warningCount == 0 ? null : $"扫描不完整：已遇到 {warningCount} 次可恢复读取失败事件。", warningCount, scannedItems,
-                ReadErrorDetails: readErrorDetails.ToArray(), OmittedReadErrorDetailCount: omittedReadErrorDetailCount);
+                warningCount == 0 ? null : $"扫描不完整：遇到 {warningCount} 次可恢复读取失败事件，涉及 {readErrorPaths.Count} 个不同路径。", warningCount, scannedItems,
+                ReadErrorDetails: readErrorDetails.ToArray(), OmittedReadErrorDetailCount: omittedReadErrorDetailCount,
+                DistinctReadErrorPathCount: readErrorPaths.Count);
 
         void ObserveCurrentProgress(string path)
         {
@@ -100,6 +102,7 @@ public sealed class NormalScanner : IFileScanner
                 && report.ScannedDirectoriesCount == lastReported.ScannedDirectoriesCount
                 && report.TotalScannedSizeBytes == lastReported.TotalScannedSizeBytes
                 && report.ReadErrorCount == lastReported.ReadErrorCount
+                && report.DistinctReadErrorPathCount == lastReported.DistinctReadErrorPathCount
                 && report.ScannedItemsCount == lastReported.ScannedItemsCount)
                 return;
             lastReport = now;
@@ -110,9 +113,10 @@ public sealed class NormalScanner : IFileScanner
         void Warn(string path, Exception failure)
         {
             string normalizedPath;
-            try { normalizedPath = Path.GetFullPath(path); }
+            try { normalizedPath = NormalizeDirectoryPath(path); }
             catch { normalizedPath = path; }
             warningCount++;
+            readErrorPaths.Add(normalizedPath);
             firstFailure ??= failure;
             lastScannedDirectory = path;
             if (readErrorDetails.Count < ReadErrorDetailLimit)
@@ -139,10 +143,11 @@ public sealed class NormalScanner : IFileScanner
                 && lastReported.ScannedDirectoriesCount == scannedDirs
                 && lastReported.TotalScannedSizeBytes == totalSize
                 && lastReported.ReadErrorCount == warningCount
+                && lastReported.DistinctReadErrorPathCount == readErrorPaths.Count
                 && lastReported.ScannedItemsCount == scannedItems;
             if (!latestReportHasCurrentCounters) ReportTerminalProgress();
             throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount,
-                readErrorDetails, omittedReadErrorDetailCount);
+                readErrorDetails, omittedReadErrorDetailCount, readErrorPaths.Count);
         }
 
         while (stack.Count > 0)
@@ -270,14 +275,14 @@ public sealed class NormalScanner : IFileScanner
         CheckCancellation();
         if (warningCount > 0)
         {
-            string summary = $"扫描不完整：遇到 {warningCount} 次可恢复读取失败事件；可访问内容已尽力扫描，请查看详情后重试。";
+            string summary = $"扫描不完整：遇到 {warningCount} 次可恢复读取失败事件，涉及 {readErrorPaths.Count} 个不同路径；可访问内容已尽力扫描，请查看详情后重试。";
             ReportWarning(progress, normalizedRoot, scannedFiles, scannedDirs, totalSize, summary, warningCount, scannedItems,
-                readErrorDetails, omittedReadErrorDetailCount);
+                readErrorDetails, omittedReadErrorDetailCount, readErrorPaths.Count);
             if (cancellationToken.IsCancellationRequested)
                 throw new ScanCancelledException(cancellationToken, scannedItems, scannedFiles, scannedDirs, totalSize, warningCount,
-                readErrorDetails, omittedReadErrorDetailCount);
+                readErrorDetails, omittedReadErrorDetailCount, readErrorPaths.Count);
             throw new IncompleteScanException(summary, firstFailure, warningCount, scannedItems,
-                scannedFiles, scannedDirs, totalSize, readErrorDetails, omittedReadErrorDetailCount);
+                scannedFiles, scannedDirs, totalSize, readErrorDetails, omittedReadErrorDetailCount, readErrorPaths.Count);
         }
         ReportCurrentProgress(normalizedRoot, force: true);
     }
@@ -382,9 +387,10 @@ public sealed class NormalScanner : IFileScanner
 
     private static void ReportWarning(IProgress<ScanProgressReport>? progress, string path, long files, long dirs, long bytes,
         string warning, long errorCount, long itemCount, IReadOnlyList<ScanReadErrorDetail> details,
-        long omittedDetailCount)
+        long omittedDetailCount, long distinctPathCount)
         => progress?.Report(new ScanProgressReport(path, files, dirs, bytes, warning, errorCount, itemCount,
-            ReadErrorDetails: details.ToArray(), OmittedReadErrorDetailCount: omittedDetailCount));
+            ReadErrorDetails: details.ToArray(), OmittedReadErrorDetailCount: omittedDetailCount,
+            DistinctReadErrorPathCount: distinctPathCount));
 
     private static string NormalizePath(string path) => Path.GetFullPath(path);
 

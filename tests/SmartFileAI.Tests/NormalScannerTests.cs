@@ -417,10 +417,13 @@ public sealed class NormalScannerTests : IDisposable
             CollectAsync(scanner, _root, new List<FileItem>(), reports));
 
         Assert.Equal(2, error.ReadErrorCount); // Directory enumeration and file enumeration are separate failure events.
+        Assert.Equal(1, error.DistinctReadErrorPathCount);
         Assert.Equal(2, error.ReadErrorDetails.Count);
         Assert.Equal(2, error.ReadErrorDetails.Count(detail => string.Equals(detail.Path, denied, StringComparison.OrdinalIgnoreCase)));
         var terminalReport = reports[^1];
         Assert.Equal(error.ReadErrorCount, terminalReport.ReadErrorCount);
+        Assert.Equal(error.DistinctReadErrorPathCount, terminalReport.DistinctReadErrorPathCount);
+        Assert.Contains("1 个不同路径", terminalReport.WarningMessage);
         Assert.Equal(error.ReadErrorDetails.ToArray(), terminalReport.ReadErrorDetails!.ToArray());
         Assert.Equal(error.OmittedReadErrorDetailCount, terminalReport.OmittedReadErrorDetailCount);
         Assert.All(error.ReadErrorDetails, detail =>
@@ -430,6 +433,20 @@ public sealed class NormalScannerTests : IDisposable
         });
         Assert.Equal(0, error.OmittedReadErrorDetailCount);
         Assert.Contains("2 次可恢复读取失败事件", error.Message);
+    }
+
+    [Fact]
+    public void NormalizeDirectoryPath_TrimsOnlyNonRootTrailingSeparators()
+    {
+        string denied = Path.Combine(_root, "denied");
+        string withSeparator = denied + Path.DirectorySeparatorChar;
+
+        string normalized = NormalScanner.NormalizeDirectoryPath(denied);
+        string normalizedWithSeparator = NormalScanner.NormalizeDirectoryPath(withSeparator);
+
+        Assert.Equal(normalized, normalizedWithSeparator);
+        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(denied)), normalized);
+        Assert.Equal(Path.GetPathRoot(_root), NormalScanner.NormalizeDirectoryPath(Path.GetPathRoot(_root)!));
     }
 
     [Fact]

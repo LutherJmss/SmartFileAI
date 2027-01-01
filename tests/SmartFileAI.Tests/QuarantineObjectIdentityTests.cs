@@ -30,9 +30,10 @@ public sealed class QuarantineObjectIdentityTests : IDisposable
 
     public QuarantineObjectIdentityTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "SmartFileAI_QId_" + Guid.NewGuid().ToString("N"));
+        string fixtureRoot = Path.GetTempPath();
+        _root = Path.Combine(fixtureRoot, "SmartFileAI_QId_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
-        _dbPath = Path.Combine(Path.GetTempPath(), "SmartFileAI_QIdDb_" + Guid.NewGuid().ToString("N") + ".db");
+        _dbPath = Path.Combine(fixtureRoot, "SmartFileAI_QIdDb_" + Guid.NewGuid().ToString("N") + ".db");
         using var context = new SmartFileAIDbContext(_dbPath);
         context.InitializeDatabaseAsync().GetAwaiter().GetResult();
         _files = new FileRepository(_dbPath);
@@ -251,6 +252,30 @@ public sealed class QuarantineObjectIdentityTests : IDisposable
         Assert.Equal("different B", await File.ReadAllTextAsync(path));
         Assert.Empty(await _quarantine.GetItemsAsync());
         Assert.Empty(await _files.GetFilesByDirectoryAsync(_root));
+    }
+
+    [Fact]
+    public async Task Quarantine_RejectsSameSizeAndSameContentReplacementWithDifferentFileId()
+    {
+        byte[] content = Encoding.UTF8.GetBytes("same-content-replacement-" + Guid.NewGuid().ToString("N"));
+        string path = CreateBytes("same-content-candidate.bin", content);
+        FileObjectIdentity analyzed = IdentityOf(path);
+        string replacement = CreateBytes("same-content-replacement.bin", content);
+        File.Move(replacement, path, overwrite: true);
+        FileObjectIdentity current = IdentityOf(path);
+
+        Assert.Equal(new FileInfo(path).Length, content.Length);
+        Assert.Equal(content, File.ReadAllBytes(path));
+        Assert.False(analyzed.IsSameObject(current));
+        Assert.NotEqual(analyzed.FileIdHex, current.FileIdHex);
+
+        var outcome = await NewService().QuarantineAsync(path, analyzed);
+
+        Assert.Equal(QuarantineStatus.Failed, outcome.Status);
+        Assert.Contains("对象已变化", outcome.Message);
+        Assert.True(File.Exists(path));
+        Assert.Equal(content, File.ReadAllBytes(path));
+        Assert.Empty(await _quarantine.GetItemsAsync());
     }
 
     [Fact]
@@ -551,7 +576,11 @@ public sealed class QuarantineObjectIdentityTests : IDisposable
         Assert.DoesNotContain("FileId", ColumnNames());
 
         await using (var context = new SmartFileAIDbContext(_dbPath))
+        {
             await context.InitializeDatabaseAsync();
+            await context.InitializeDatabaseAsync();
+            await context.InitializeDatabaseAsync();
+        }
         Assert.Contains("VolumeSerial", ColumnNames());
         Assert.Contains("FileId", ColumnNames());
 

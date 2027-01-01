@@ -12,5 +12,6 @@ public record ScanProgressReport(
     long IndexedDirectoriesCount = 0,
     long IndexedSizeBytes = 0,
     IReadOnlyList<ScanReadErrorDetail>? ReadErrorDetails = null,
-    long OmittedReadErrorDetailCount = 0
+    long OmittedReadErrorDetailCount = 0,
+    long DistinctReadErrorPathCount = -1
 );
