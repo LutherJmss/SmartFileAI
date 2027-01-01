@@ -11,6 +11,16 @@ using SmartFileAI.UI.Services;
 
 namespace SmartFileAI.UI.ViewModels;
 
+public enum CleanupRiskFilter
+{
+    All,
+    Safe,
+    Review,
+    Protected
+}
+
+public sealed record CleanupRiskFilterOption(CleanupRiskFilter Filter, string DisplayName);
+
 public partial class CleanupCandidatesViewModel : ObservableObject
 {
     public const int DefaultCandidateLimit = 5000;
@@ -22,11 +32,14 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     private readonly IFileRepository? _repository;
     private readonly IBatchQuarantineCoordinator? _batchQuarantine;
     private readonly IBatchQuarantineConfirmation? _batchConfirmation;
+    private readonly IAICleanupAnalyzer? _aiAnalyzer;
     private readonly int _candidateLimit;
     private readonly CleanupCandidateCollection _rows = new();
     private CancellationTokenSource? _cts;
     private CancellationTokenSource? _quarantineCts;
+    private CancellationTokenSource? _explanationCts;
     private long _runId;
+    private long _explanationVersion;
     private volatile bool _closed;
 
     private string _scopePath = string.Empty;
@@ -43,7 +56,9 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     [ObservableProperty] private bool _isIndexStale;
     [ObservableProperty] private string _statusMessage = "请选择目录或驱动器。";
     [ObservableProperty] private long _analyzedCount;
-    [ObservableProperty] private int _candidateCount;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCandidatesButNoFilterMatches))]
+    private int _candidateCount;
     [ObservableProperty] private int _safeCount;
     [ObservableProperty] private int _reviewCount;
     [ObservableProperty] private int _protectedCount;
@@ -51,16 +66,65 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     // Up to 5000 long byte sizes can exceed long.MaxValue. Decimal keeps the total exact.
     [ObservableProperty] private decimal _selectedEstimatedBytes;
     [ObservableProperty] private CleanupCandidateRowViewModel? _selectedCandidate;
+    private CleanupRiskFilter _selectedRiskFilter = CleanupRiskFilter.All;
+    private string _candidateFilterText = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanExplainSelected))]
+    private bool _isLoadingExplanation;
+    [ObservableProperty] private AIConfidenceLevel? _explanationConfidence;
+    [ObservableProperty] private string _explanationText = string.Empty;
+    [ObservableProperty] private IReadOnlyList<string> _explanationWarnings = Array.Empty<string>();
+    [ObservableProperty] private string _explanationStatus = "选择候选后可请求本地只读解释。";
     public ReadOnlyObservableCollection<CleanupCandidateRowViewModel> Candidates { get; }
+    public IReadOnlyList<CleanupCandidateRowViewModel> FilteredCandidates { get; private set; } = Array.Empty<CleanupCandidateRowViewModel>();
+    public int FilteredCount => FilteredCandidates.Count;
+    public bool HasCandidatesButNoFilterMatches => CandidateCount > 0 && FilteredCount == 0;
     public bool CanStartAnalysis => !_closed && !IsRunning && !IsQuarantining && !string.IsNullOrWhiteSpace(ScopePath);
     public bool CanCancelAnalysis => !_closed && (IsRunning || IsQuarantining);
     public bool CanQuarantineSelected => !_closed && !IsRunning && !IsQuarantining && SelectedCount > 0 && _batchQuarantine is not null;
+    public bool CanChangeFilters => !_closed && !IsRunning && !IsQuarantining;
+    public bool CanChangeSelection => !_closed && !IsRunning && !IsQuarantining;
+    public bool CanSelectSafe => !_closed && !IsRunning && !IsQuarantining
+        && FilteredCandidates.Any(row => row.IsEligibleForSelection && !row.IsSelected);
+    public bool CanClearSelection => !_closed && !IsRunning && !IsQuarantining
+        && _rows.Any(row => row.IsEligibleForSelection && row.IsSelected);
+    public bool CanExplainSelected => !_closed && !IsRunning && !IsQuarantining && !IsLoadingExplanation
+        && _aiAnalyzer is not null && SelectedCandidate is not null;
+
+    public CleanupRiskFilter SelectedRiskFilter
+    {
+        get => _selectedRiskFilter;
+        set
+        {
+            if (!CanChangeFilters || !SetProperty(ref _selectedRiskFilter, value)) return;
+            RefreshCandidateFilter();
+        }
+    }
+
+    public string CandidateFilterText
+    {
+        get => _candidateFilterText;
+        set
+        {
+            if (!CanChangeFilters || !SetProperty(ref _candidateFilterText, value ?? string.Empty)) return;
+            RefreshCandidateFilter();
+        }
+    }
+
+    public IReadOnlyList<CleanupRiskFilterOption> RiskFilterOptions { get; } = new[]
+    {
+        new CleanupRiskFilterOption(CleanupRiskFilter.All, "全部"),
+        new CleanupRiskFilterOption(CleanupRiskFilter.Safe, "安全建议"),
+        new CleanupRiskFilterOption(CleanupRiskFilter.Review, "需要复核"),
+        new CleanupRiskFilterOption(CleanupRiskFilter.Protected, "受保护")
+    };
 
     public CleanupCandidatesViewModel(ICleanupIndexReader reader, ICleanupAnalyzer analyzer,
         ICleanupUiScheduler ui, int candidateLimit = DefaultCandidateLimit,
         IFileRepository? repository = null,
         IBatchQuarantineCoordinator? batchQuarantine = null,
-        IBatchQuarantineConfirmation? batchConfirmation = null)
+        IBatchQuarantineConfirmation? batchConfirmation = null,
+        IAICleanupAnalyzer? aiAnalyzer = null)
     {
         if (candidateLimit is < 1 or > DefaultCandidateLimit) throw new ArgumentOutOfRangeException(nameof(candidateLimit));
         ArgumentNullException.ThrowIfNull(reader);
@@ -68,7 +132,9 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(ui);
         _reader = reader; _analyzer = analyzer; _ui = ui; _candidateLimit = candidateLimit;
         _repository = repository; _batchQuarantine = batchQuarantine; _batchConfirmation = batchConfirmation;
+        _aiAnalyzer = aiAnalyzer;
         Candidates = new ReadOnlyObservableCollection<CleanupCandidateRowViewModel>(_rows);
+        _rows.CollectionChanged += (_, _) => RefreshCandidateFilter();
     }
 
     public void InitializeScope(string scope)
@@ -104,6 +170,12 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         StartAnalysisCommand.NotifyCanExecuteChanged();
         CancelAnalysisCommand.NotifyCanExecuteChanged();
         QuarantineSelectedCommand.NotifyCanExecuteChanged();
+        SelectSafeVisibleCommand.NotifyCanExecuteChanged();
+        ClearSelectionCommand.NotifyCanExecuteChanged();
+        ExplainSelectedCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanChangeFilters));
+        OnPropertyChanged(nameof(CanChangeSelection));
+        if (value) CancelExplanation();
     }
 
     partial void OnIsQuarantiningChanged(bool value)
@@ -111,12 +183,28 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         StartAnalysisCommand.NotifyCanExecuteChanged();
         CancelAnalysisCommand.NotifyCanExecuteChanged();
         QuarantineSelectedCommand.NotifyCanExecuteChanged();
+        SelectSafeVisibleCommand.NotifyCanExecuteChanged();
+        ClearSelectionCommand.NotifyCanExecuteChanged();
+        ExplainSelectedCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanChangeFilters));
+        OnPropertyChanged(nameof(CanChangeSelection));
+        if (value) CancelExplanation();
     }
+
 
     partial void OnSelectedCountChanged(int value)
     {
         QuarantineSelectedCommand.NotifyCanExecuteChanged();
     }
+
+    partial void OnSelectedCandidateChanged(CleanupCandidateRowViewModel? value)
+    {
+        CancelExplanation();
+        ClearExplanation(value is null ? "选择候选后可请求本地只读解释。" : "选择候选后点击“生成只读解释”。");
+        ExplainSelectedCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnIsLoadingExplanationChanged(bool value) => ExplainSelectedCommand.NotifyCanExecuteChanged();
 
     [RelayCommand(CanExecute = nameof(CanStartAnalysis))]
     public async Task StartAnalysisAsync()
@@ -130,6 +218,8 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         try
         {
             IsRunning = true;
+            CancelExplanation();
+            ClearExplanation("分析重置了候选；请选择候选后请求新的只读解释。");
             ResetRows();
             StatusMessage = "正在分析索引；不会删除文件。";
             bool capped = await Task.Run(() => RunAsync(scope, referenceTime, run, cts.Token), cts.Token).ConfigureAwait(false);
@@ -169,6 +259,86 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         catch (ObjectDisposedException) { /* run already finalized */ }
         try { _quarantineCts?.Cancel(); }
         catch (ObjectDisposedException) { /* quarantine already finalized */ }
+        CancelExplanation();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSelectSafe))]
+    public void SelectSafeVisible()
+    {
+        if (!CanSelectSafe) return;
+        foreach (var row in FilteredCandidates)
+            if (row.IsEligibleForSelection) row.IsSelected = true;
+        SelectSafeVisibleCommand.NotifyCanExecuteChanged();
+        ClearSelectionCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanClearSelection))]
+    public void ClearSelection()
+    {
+        if (!CanClearSelection) return;
+        foreach (var row in _rows)
+            if (row.IsEligibleForSelection) row.IsSelected = false;
+        SelectSafeVisibleCommand.NotifyCanExecuteChanged();
+        ClearSelectionCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanExplainSelected))]
+    public async Task ExplainSelectedAsync()
+    {
+        if (!CanExplainSelected || _aiAnalyzer is null || SelectedCandidate is not { } candidate) return;
+        CancelExplanation();
+        var cts = new CancellationTokenSource();
+        _explanationCts = cts;
+        long version = Interlocked.Increment(ref _explanationVersion);
+        long run = Interlocked.Read(ref _runId);
+        ClearExplanation("正在生成本地只读解释…");
+        IsLoadingExplanation = true;
+        try
+        {
+            var result = await _aiAnalyzer.AnalyzeAsync(new CleanupAIRequest(candidate.Candidate), cts.Token)
+                .ConfigureAwait(false);
+            await _ui.InvokeAsync(() =>
+            {
+                if (!IsCurrentExplanation(version, run, candidate)) return;
+                ExplanationConfidence = result.Confidence;
+                ExplanationText = result.Explanation;
+                var warnings = result.WarningMessages.ToList();
+                bool explainsLocalOnly = warnings.Any(warning =>
+                    warning.Contains("本地", StringComparison.OrdinalIgnoreCase)
+                    || (warning.Contains("未调用", StringComparison.OrdinalIgnoreCase)
+                        && warning.Contains("AI", StringComparison.OrdinalIgnoreCase)));
+                bool deniesDeletionAuthority = warnings.Any(warning =>
+                    warning.Contains("不授予删除权限", StringComparison.OrdinalIgnoreCase));
+                if (!explainsLocalOnly)
+                    warnings.Add("当前为本地模拟解释，未调用外部 AI 模型或网络服务。");
+                if (!deniesDeletionAuthority)
+                    warnings.Add("解释不授予删除权限。");
+                ExplanationWarnings = warnings;
+                ExplanationStatus = "补充解释仅基于元数据；不改变原清理规则、勾选或文件状态。";
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            await _ui.InvokeAsync(() =>
+            {
+                if (IsCurrentExplanation(version, run, candidate))
+                    ExplanationStatus = $"只读解释不可用：{ex.Message}";
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (ReferenceEquals(_explanationCts, cts))
+            {
+                _explanationCts = null;
+                if (!_closed && version == Interlocked.Read(ref _explanationVersion))
+                    await _ui.InvokeAsync(() =>
+                    {
+                        if (version == Interlocked.Read(ref _explanationVersion)) IsLoadingExplanation = false;
+                    }, CancellationToken.None).ConfigureAwait(false);
+            }
+            cts.Dispose();
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanQuarantineSelected))]
@@ -227,13 +397,16 @@ public partial class CleanupCandidatesViewModel : ObservableObject
                     _rows.Remove(row);
                     switch (row.Candidate.RiskLevel)
                     {
-                        case JunkRiskLevel.Safe: SafeCount = Math.Max(0, SafeCount - 1); break;
-                        case JunkRiskLevel.Review: ReviewCount = Math.Max(0, ReviewCount - 1); break;
-                        case JunkRiskLevel.Protected: ProtectedCount = Math.Max(0, ProtectedCount - 1); break;
+                        case JunkRiskLevel.Safe: SafeCount--; break;
+                        case JunkRiskLevel.Review: ReviewCount--; break;
+                        case JunkRiskLevel.Protected: ProtectedCount--; break;
                     }
                 }
                 CandidateCount = _rows.Count;
+                OnPropertyChanged(nameof(FilteredCount));
                 UpdateSelectionTotals();
+                SelectSafeVisibleCommand.NotifyCanExecuteChanged();
+                ClearSelectionCommand.NotifyCanExecuteChanged();
 
                 if (report.WasCancelled)
                 {
@@ -350,9 +523,66 @@ public partial class CleanupCandidatesViewModel : ObservableObject
         AnalyzedCount = 0; CandidateCount = SafeCount = ReviewCount = ProtectedCount = 0;
         SelectedCount = 0; SelectedEstimatedBytes = 0; IsPartial = false; HasCompletedRun = false;
     }
+    private bool IsVisible(CleanupCandidateRowViewModel row)
+    {
+        bool riskMatches = SelectedRiskFilter switch
+        {
+            CleanupRiskFilter.Safe => row.Candidate.RiskLevel == JunkRiskLevel.Safe,
+            CleanupRiskFilter.Review => row.Candidate.RiskLevel == JunkRiskLevel.Review,
+            CleanupRiskFilter.Protected => row.Candidate.RiskLevel == JunkRiskLevel.Protected,
+            _ => true
+        };
+        if (!riskMatches) return false;
+        string keyword = CandidateFilterText.Trim();
+        if (keyword.Length == 0) return true;
+        return row.FileName?.Contains(keyword, StringComparison.OrdinalIgnoreCase) == true
+            || row.FullPath?.Contains(keyword, StringComparison.OrdinalIgnoreCase) == true
+            || row.Reason?.Contains(keyword, StringComparison.OrdinalIgnoreCase) == true;
+    }
+
+    private void RefreshCandidateFilter()
+    {
+        FilteredCandidates = _rows.Where(IsVisible).ToArray();
+        OnPropertyChanged(nameof(FilteredCandidates));
+        OnPropertyChanged(nameof(FilteredCount));
+        OnPropertyChanged(nameof(HasCandidatesButNoFilterMatches));
+        if (SelectedCandidate is { } selected && !FilteredCandidates.Contains(selected))
+            SelectedCandidate = null;
+        SelectSafeVisibleCommand.NotifyCanExecuteChanged();
+        ClearSelectionCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool IsCurrentExplanation(long version, long run, CleanupCandidateRowViewModel candidate)
+        => !_closed && !IsRunning && !IsQuarantining
+           && version == Interlocked.Read(ref _explanationVersion)
+           && run == Interlocked.Read(ref _runId)
+           && ReferenceEquals(SelectedCandidate, candidate);
+
+    private void CancelExplanation()
+    {
+        Interlocked.Increment(ref _explanationVersion);
+        var cts = _explanationCts;
+        if (cts is null) return;
+        ClearExplanation("只读解释已取消；可再次请求。");
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void ClearExplanation(string status)
+    {
+        IsLoadingExplanation = false;
+        ExplanationConfidence = null;
+        ExplanationText = string.Empty;
+        ExplanationWarnings = Array.Empty<string>();
+        ExplanationStatus = status;
+    }
+
     private void RowSelectionChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(CleanupCandidateRowViewModel.IsSelected)) UpdateSelectionTotals();
+        if (args.PropertyName != nameof(CleanupCandidateRowViewModel.IsSelected)) return;
+        UpdateSelectionTotals();
+        SelectSafeVisibleCommand.NotifyCanExecuteChanged();
+        ClearSelectionCommand.NotifyCanExecuteChanged();
     }
     private void UpdateSelectionTotals()
     {
@@ -365,6 +595,7 @@ public partial class CleanupCandidatesViewModel : ObservableObject
     {
         _closed = true;
         Interlocked.Increment(ref _runId);
+        CancelExplanation();
         CancelAnalysis();
         ResetRows();
         IsRunning = false;

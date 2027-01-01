@@ -26,7 +26,8 @@ public sealed class CleanupCandidateRowViewModel : ObservableObject
         }
     }
     public bool IsEligibleForSelection => Candidate.RiskLevel == JunkRiskLevel.Safe
-        && Candidate.RecommendedAction == CleanupRecommendation.Recommended;
+        && Candidate.RecommendedAction == CleanupRecommendation.Recommended
+        && !Candidate.Item.IsDirectory;
     public string FullPath => Candidate.Item.FullPath;
     public FileObjectIdentity? AnalyzedObjectIdentity => Candidate.AnalyzedObjectIdentity?.ToFileObjectIdentity();
     public string AnalyzedObjectIdentityText => Candidate.AnalyzedObjectIdentity is { } identity

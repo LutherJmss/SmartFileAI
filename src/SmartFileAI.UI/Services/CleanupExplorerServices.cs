@@ -31,7 +31,8 @@ public static class CleanupExplorerServices
             CleanupCandidatesViewModel.DefaultCandidateLimit,
             sp.GetService<IFileRepository>(),
             sp.GetService<IBatchQuarantineCoordinator>(),
-            sp.GetService<IBatchQuarantineConfirmation>()));
+            sp.GetService<IBatchQuarantineConfirmation>(),
+            sp.GetService<IAICleanupAnalyzer>()));
         return services;
     }
 }

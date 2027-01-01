@@ -132,6 +132,59 @@ public sealed class QuarantineRefreshAndProvenanceUiTests : IDisposable
     }
 
     [Fact]
+    public async Task HistoryToggleAndStatusFilters_ReadDatabaseOnlyAndKeepTerminalRowsDisabled()
+    {
+        var service = new ScriptedQuarantineService();
+        var vm = new QuarantineViewModel(service, new RecordingPurgeConfirmation(false));
+
+        Assert.False(vm.ShowHistory);
+        await vm.LoadAsync();
+        Assert.Equal(new[] { false }, service.IncludeHistoryCalls);
+        Assert.Equal(0, service.ReconcileCalls);
+        Assert.DoesNotContain(vm.FilteredItems, row => row.Status is QuarantineStatus.Restored or QuarantineStatus.Purged);
+
+        vm.ShowHistory = true;
+        await WaitUntilAsync(() => service.IncludeHistoryCalls.Count == 2);
+        Assert.Equal(new[] { false, true }, service.IncludeHistoryCalls);
+        Assert.Equal(0, service.ReconcileCalls);
+        Assert.Contains(vm.Items, row => row.Status == QuarantineStatus.Restored);
+        Assert.Contains(vm.Items, row => row.Status == QuarantineStatus.Purged);
+
+        vm.SelectedItem = vm.Items.Single(row => row.Id == "active");
+        vm.SelectedStatusFilter = QuarantineStatusFilter.Terminal;
+        Assert.Null(vm.SelectedItem); // filtering out the selected row removes hidden action context
+        Assert.Equal(2, vm.FilteredCount);
+        Assert.All(vm.FilteredItems, row =>
+        {
+            Assert.False(row.CanRestore);
+            Assert.False(row.CanPurge);
+            Assert.Contains(row.Status == QuarantineStatus.Restored ? "已还原" : "永久删除", row.RestoreDisabledReason);
+        });
+        Assert.Contains(vm.FilteredItems, row => row.Status == QuarantineStatus.Restored && !row.CanRestore);
+
+        vm.SelectedStatusFilter = QuarantineStatusFilter.Attention;
+        Assert.Single(vm.FilteredItems);
+        Assert.Equal(QuarantineStatus.NeedsReview, vm.FilteredItems[0].Status);
+        vm.SelectedStatusFilter = QuarantineStatusFilter.Quarantined;
+        Assert.Single(vm.FilteredItems);
+        Assert.Equal("active", vm.FilteredItems[0].Id);
+        Assert.Equal(0, service.ReconcileCalls);
+
+        vm.IsBusy = true;
+        vm.ShowHistory = false;
+        vm.SelectedStatusFilter = QuarantineStatusFilter.All;
+        Assert.True(vm.ShowHistory); // busy history and filter controls reject changes
+        Assert.Equal(QuarantineStatusFilter.Quarantined, vm.SelectedStatusFilter);
+        vm.IsBusy = false;
+
+        await vm.LoadCommand.ExecuteAsync(null);
+        Assert.Equal(3, service.IncludeHistoryCalls.Count);
+        Assert.Equal(0, service.ReconcileCalls);
+        await vm.ReconcileCommand.ExecuteAsync(null);
+        Assert.Equal(1, service.ReconcileCalls);
+    }
+
+    [Fact]
     public async Task ExplicitDiskReconcile_DiscoversExternalChanges_WhileOrdinaryLoadShowsRecordedState()
     {
         var metrics = new Metrics();
@@ -377,6 +430,49 @@ public sealed class QuarantineRefreshAndProvenanceUiTests : IDisposable
         cmd.Parameters.AddWithValue("$p", (int)provenance);
         cmd.Parameters.AddWithValue("$id", id);
         cmd.ExecuteNonQuery();
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!predicate() && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.True(predicate(), "Timed out waiting for the asynchronous history load.");
+    }
+
+    private sealed class ScriptedQuarantineService : IQuarantineService
+    {
+        private readonly IReadOnlyList<QuarantineItem> _active = new[]
+        {
+            new QuarantineItem { Id = "active", FileName = "active.tmp", SourcePath = "active", QuarantinePath = "q-active", Size = 1, Sha256 = "a", VolumeRoot = "C:\\", Status = QuarantineStatus.Quarantined, IdentityProvenance = QuarantineIdentityProvenance.CapturedAtQuarantine },
+            new QuarantineItem { Id = "attention", FileName = "attention.tmp", SourcePath = "attention", QuarantinePath = "q-attention", Size = 2, Sha256 = "b", VolumeRoot = "C:\\", Status = QuarantineStatus.NeedsReview, IdentityProvenance = QuarantineIdentityProvenance.CapturedAtQuarantine }
+        };
+        private readonly IReadOnlyList<QuarantineItem> _history = new[]
+        {
+            new QuarantineItem { Id = "restored", FileName = "restored.tmp", SourcePath = "restored", QuarantinePath = "q-restored", Size = 3, Sha256 = "c", VolumeRoot = "C:\\", Status = QuarantineStatus.Restored, IdentityProvenance = QuarantineIdentityProvenance.CapturedAtQuarantine },
+            new QuarantineItem { Id = "purged", FileName = "purged.tmp", SourcePath = "purged", QuarantinePath = "q-purged", Size = 4, Sha256 = "d", VolumeRoot = "C:\\", Status = QuarantineStatus.Purged, IdentityProvenance = QuarantineIdentityProvenance.CapturedAtQuarantine }
+        };
+        public List<bool> IncludeHistoryCalls { get; } = new();
+        public int ReconcileCalls { get; private set; }
+        public Task<FileObjectIdentity> GetCurrentIdentityAsync(string fullPath, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task<QuarantineOutcome> QuarantineAsync(string fullPath, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task<QuarantineOutcome> QuarantineAsync(string fullPath, FileObjectIdentity expectedIdentity, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task<QuarantineOutcome> RestoreAsync(string id, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task<QuarantineOutcome> PurgeAsync(string id, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task<IReadOnlyList<QuarantineItem>> GetItemsAsync(bool includeRestored = false, CancellationToken cancellationToken = default)
+        {
+            IncludeHistoryCalls.Add(includeRestored);
+            return Task.FromResult(includeRestored ? _active.Concat(_history).ToArray() as IReadOnlyList<QuarantineItem> : _active);
+        }
+        public Task<QuarantineReconcileReport> ReconcileAsync(CancellationToken cancellationToken = default)
+        {
+            ReconcileCalls++;
+            return Task.FromResult(new QuarantineReconcileReport(0, 0, 0, 0, 0, 0, 0));
+        }
     }
 
     private sealed class TestQuarantineDir(string root) : IQuarantineDirectoryProvider
