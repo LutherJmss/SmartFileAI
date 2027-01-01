@@ -58,6 +58,8 @@ public partial class App : Application
                 services.AddTransient<CleanupCandidatesWindow>();
                 services.AddTransient<QuarantineViewModel>();
                 services.AddTransient<QuarantineWindow>();
+                services.AddTransient<AuditLogViewModel>();
+                services.AddTransient<AuditLogWindow>();
                 services.AddSingleton(sp => new MainViewModel(
                     sp.GetRequiredService<IFileScanner>(),
                     sp.GetRequiredService<IFileRepository>(),
@@ -75,6 +77,14 @@ public partial class App : Application
         window.Owner = MainWindow;
         window.Show();
         _ = ((QuarantineViewModel)window.DataContext).LoadAsync();
+    }
+
+    public void ShowAuditLogWindow()
+    {
+        var window = _host.Services.GetRequiredService<AuditLogWindow>();
+        window.Owner = MainWindow;
+        window.Show();
+        _ = ((AuditLogViewModel)window.DataContext).RefreshAsync();
     }
 
     public void ShowCleanupExplorer(string scope)

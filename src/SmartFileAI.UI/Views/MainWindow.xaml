@@ -60,12 +60,16 @@
                             <TextBlock Text="建议与隔离" FontSize="12" Foreground="{StaticResource DeckTextSecondaryBrush}" Margin="5,0,0,0" VerticalAlignment="Center" />
                         </StackPanel>
 
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                                   HorizontalAlignment="Right" MaxWidth="360">
                             <Button Content="安全清理" Command="{Binding OpenCleanupExplorerCommand}" Style="{StaticResource DeckGhostButton}"
-                                    Margin="0,0,8,0" ToolTip="分析过程只读：评估当前选中目录的清理建议，可预览后批量移入隔离区（不执行永久删除）。" />
+                                    Margin="0,0,8,6" ToolTip="分析过程只读：评估当前选中目录的清理建议，可预览后批量移入隔离区（不执行永久删除）。" />
                             <Button Content="隔离区" Command="{Binding OpenQuarantineCommand}" Style="{StaticResource DeckGhostButton}"
-                                    ToolTip="查看已隔离的文件、还原到原路径或经二次确认后永久删除。" />
-                        </StackPanel>
+                                    Margin="0,0,8,6" ToolTip="查看已隔离的文件、还原到原路径或经二次确认后永久删除。" />
+                            <Button Content="操作日志" Command="{Binding OpenAuditLogCommand}" Style="{StaticResource DeckGhostButton}"
+                                    Margin="0,0,0,6" ToolTip="只读查看文件操作审计与扫描历史。"
+                                    AutomationProperties.AutomationId="OpenAuditLogButton" />
+                        </WrapPanel>
                     </Grid>
                 </Border>
 

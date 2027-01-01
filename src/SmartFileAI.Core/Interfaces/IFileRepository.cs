@@ -38,4 +38,15 @@ public interface IFileRepository
     /// </summary>
     Task<ScanSnapshotInfo?> GetLatestCompletedScanAsync(string scopePath, CancellationToken cancellationToken = default)
         => Task.FromResult<ScanSnapshotInfo?>(null);
+
+    /// <summary>Returns recent operation audit records without mutating the database.</summary>
+    Task<IReadOnlyList<OperationLog>> GetRecentOperationLogsAsync(int limit = 200,
+        FileOperationType? operationFilter = null, OperationResultType? resultFilter = null,
+        string? pathKeyword = null, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<OperationLog>>(Array.Empty<OperationLog>());
+
+    /// <summary>Returns recent scan history rows without mutating the database.</summary>
+    Task<IReadOnlyList<ScanHistory>> GetRecentScanHistoriesAsync(int limit = 100,
+        bool completedOnly = false, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ScanHistory>>(Array.Empty<ScanHistory>());
 }

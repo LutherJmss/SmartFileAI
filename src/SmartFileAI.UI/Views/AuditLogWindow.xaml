@@ -1,0 +1,262 @@
+<Window x:Class="SmartFileAI.UI.Views.AuditLogWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="操作日志与扫描历史 · 只读" Width="1180" Height="760" MinWidth="950" MinHeight="600"
+        WindowStartupLocation="CenterOwner" Closing="Window_Closing"
+        Style="{StaticResource AppWindowStyle}">
+    <Window.Resources>
+        <Style x:Key="AuditResultBadge" TargetType="Border" BasedOn="{StaticResource Badge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Result}" Value="Success">
+                    <Setter Property="Background" Value="{StaticResource SuccessBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource SuccessBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Result}" Value="SuccessWithWarning">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Result}" Value="QuarantinePending">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Result}" Value="QuarantineConflict">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Result}" Value="QuarantineNeedsReview">
+                    <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource DangerBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ScanStatusBadge" TargetType="Border" BasedOn="{StaticResource Badge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                    <Setter Property="Background" Value="{StaticResource SuccessBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource SuccessBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsCompleted}" Value="False">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource WarningBorderBrush}" />
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="{StaticResource DeckBrush}" BorderBrush="{StaticResource DeckBorderBrush}"
+                BorderThickness="0,0,0,1" Padding="18,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="操作审计与扫描历史" Style="{StaticResource DeckTitleText}" Margin="0,0,12,0" />
+                    <Border Style="{StaticResource DeckBadge}" Background="{StaticResource DeckWarningBgBrush}"
+                            BorderBrush="{StaticResource DeckWarningBorderBrush}" TextElement.Foreground="{StaticResource DeckWarningTextBrush}">
+                        <TextBlock Text="仅查看 · 不修改记录" />
+                    </Border>
+                </StackPanel>
+                <Button Grid.Column="1" Content="刷新记录" Command="{Binding RefreshCommand}"
+                        Style="{StaticResource DeckGhostButton}" MinWidth="100"
+                        AutomationProperties.AutomationId="AuditRefreshButton" />
+            </Grid>
+        </Border>
+
+        <TabControl Grid.Row="1" Margin="14" AutomationProperties.AutomationId="AuditTabs">
+            <TabItem Header="文件操作审计" AutomationProperties.AutomationId="OperationAuditTab">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Style="{StaticResource PaneHeader}" Margin="0,0,0,8">
+                        <WrapPanel Orientation="Horizontal">
+                            <ComboBox Width="170" Margin="0,0,8,6" ItemsSource="{Binding OperationFilterOptions}"
+                                      DisplayMemberPath="DisplayName" SelectedValuePath="Filter"
+                                      SelectedValue="{Binding SelectedOperationFilter, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanRefresh}"
+                                      AutomationProperties.AutomationId="AuditOperationFilter" />
+                            <ComboBox Width="150" Margin="0,0,8,6" ItemsSource="{Binding ResultFilterOptions}"
+                                      DisplayMemberPath="DisplayName" SelectedValuePath="Filter"
+                                      SelectedValue="{Binding SelectedResultFilter, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanRefresh}"
+                                      AutomationProperties.AutomationId="AuditResultFilter" />
+                            <TextBox Width="240" Margin="0,0,8,6" Text="{Binding Keyword, UpdateSourceTrigger=PropertyChanged}"
+                                     Tag="按路径或说明筛选" IsEnabled="{Binding CanRefresh}"
+                                     AutomationProperties.AutomationId="AuditKeywordFilter" />
+                            <TextBlock Text="{Binding FilteredOperationLogCount, StringFormat='{}{0:N0} 条可见'}"
+                                       Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="4,0,0,6"
+                                       AutomationProperties.AutomationId="AuditVisibleLogCount" />
+                        </WrapPanel>
+                    </Border>
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.7*" MinWidth="400" />
+                            <ColumnDefinition Width="1" />
+                            <ColumnDefinition Width="1*" MinWidth="290" />
+                        </Grid.ColumnDefinitions>
+                        <DataGrid Grid.Column="0" ItemsSource="{Binding FilteredOperationLogs}"
+                                  SelectedItem="{Binding SelectedOperationLog, Mode=TwoWay}"
+                                  AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                                  CanUserDeleteRows="False" SelectionMode="Single" RowHeight="36"
+                                  AutomationProperties.Name="文件操作审计列表" AutomationProperties.AutomationId="OperationAuditGrid">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="时间" Binding="{Binding TimeText}" Width="145"
+                                                    ElementStyle="{StaticResource CellMonoText}" />
+                                <DataGridTextColumn Header="操作类型" Binding="{Binding OperationText}" Width="130"
+                                                    ElementStyle="{StaticResource CellText}" />
+                                <DataGridTemplateColumn Header="结果" Width="130">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource AuditResultBadge}">
+                                                <TextBlock Text="{Binding ResultText}" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="路径" Binding="{Binding Path}" Width="*" MinWidth="150"
+                                                    ElementStyle="{StaticResource CellTextWithTip}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{StaticResource BorderBrush}"
+                                      ResizeBehavior="PreviousAndNext" />
+                        <DockPanel Grid.Column="2" Background="{StaticResource SurfaceAltBrush}">
+                            <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}">
+                                <TextBlock Text="审计详情" Style="{StaticResource StepText}" />
+                            </Border>
+                            <Grid Margin="14">
+                                <TextBlock Text="选择一条操作记录以查看详情。此窗口不提供日志清理或文件操作。"
+                                           Style="{StaticResource EmptyStateText}" VerticalAlignment="Top" Margin="12,24"
+                                           Visibility="{Binding HasSelectedOperationLog, Converter={StaticResource InverseBoolToVisConverter}}"
+                                           AutomationProperties.AutomationId="AuditLogDetailEmptyState" />
+                                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                              Visibility="{Binding HasSelectedOperationLog, Converter={StaticResource BoolToVisConverter}}">
+                                    <StackPanel>
+                                        <TextBlock Text="本地时间" Style="{StaticResource LabelText}" />
+                                        <TextBlock Text="{Binding SelectedLogTime}" Style="{StaticResource BodyText}" Margin="0,0,0,12"
+                                                   AutomationProperties.AutomationId="AuditSelectedTime" />
+                                        <TextBlock Text="操作类型" Style="{StaticResource LabelText}" />
+                                        <TextBlock Text="{Binding SelectedLogOperation}" Style="{StaticResource BodyText}" Margin="0,0,0,12"
+                                                   AutomationProperties.AutomationId="AuditSelectedOperation" />
+                                        <TextBlock Text="结果" Style="{StaticResource LabelText}" />
+                                        <TextBlock Text="{Binding SelectedLogResult}" Style="{StaticResource BodyText}" Margin="0,0,0,12"
+                                                   AutomationProperties.AutomationId="AuditSelectedResult" />
+                                        <TextBlock Text="完整路径（可复制）" Style="{StaticResource LabelText}" />
+                                        <TextBox Text="{Binding SelectedLogPath, Mode=OneWay}" Style="{StaticResource SelectableText}"
+                                                 Margin="0,0,0,12" AutomationProperties.AutomationId="AuditSelectedPath" />
+                                        <TextBlock Text="说明详情" Style="{StaticResource LabelText}" />
+                                        <TextBlock Text="{Binding SelectedLogDescription}" Style="{StaticResource BodyText}"
+                                                   AutomationProperties.AutomationId="AuditSelectedDescription" />
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Grid>
+                        </DockPanel>
+                        <TextBlock Grid.Column="0" Margin="24,30"
+                                   AutomationProperties.AutomationId="OperationAuditEmptyState">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyStateText}">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Setter Property="Text" Value="尚无操作审计记录。记录仅在发生文件操作时写入；此页不会执行任何操作。" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasLoaded}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasVisibleOperationLogs}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasOperationLogs}" Value="True">
+                                            <Setter Property="Text" Value="当前筛选条件下没有匹配的操作记录，可切换筛选条件。" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="扫描历史" AutomationProperties.AutomationId="ScanHistoryTab">
+                <DockPanel Margin="8">
+                    <Border DockPanel.Dock="Top" Style="{StaticResource PaneHeader}" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox Content="仅看已完成扫描" IsChecked="{Binding CompletedOnly, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanRefresh}" Margin="0,0,16,0"
+                                      AutomationProperties.AutomationId="CompletedOnlyToggle" />
+                            <TextBlock Text="{Binding ScanHistoryCount, StringFormat='{}{0:N0} 条记录'}"
+                                       Style="{StaticResource CaptionText}" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="ScanHistoryCount" />
+                        </StackPanel>
+                    </Border>
+                    <Grid>
+                        <DataGrid ItemsSource="{Binding ScanHistories}" AutoGenerateColumns="False" IsReadOnly="True"
+                                  CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" RowHeight="36"
+                                  AutomationProperties.Name="扫描历史列表" AutomationProperties.AutomationId="ScanHistoryGrid">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="扫描范围" Binding="{Binding Scope}" Width="2*" MinWidth="180"
+                                                    ElementStyle="{StaticResource CellTextWithTip}" />
+                                <DataGridTextColumn Header="开始时间" Binding="{Binding StartTimeText}" Width="150"
+                                                    ElementStyle="{StaticResource CellMonoText}" />
+                                <DataGridTextColumn Header="结束时间" Binding="{Binding EndTimeText}" Width="150"
+                                                    ElementStyle="{StaticResource CellMonoText}" />
+                                <DataGridTemplateColumn Header="状态" Width="116">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource ScanStatusBadge}">
+                                                <TextBlock Text="{Binding StatusText}" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="已提交文件" Binding="{Binding FileCount, StringFormat='{}{0:N0}'}" Width="110"
+                                                    ElementStyle="{StaticResource CellMonoText}" />
+                                <DataGridTextColumn Header="总大小" Binding="{Binding TotalSizeText}" Width="120"
+                                                    ElementStyle="{StaticResource CellMonoText}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <TextBlock Margin="24,30"
+                                   AutomationProperties.AutomationId="ScanHistoryEmptyState">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyStateText}">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Setter Property="Text" Value="尚无符合条件的扫描历史。历史记录只读，不会自动启动扫描。" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasLoaded}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasScanHistories}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding CompletedOnly}" Value="True">
+                                            <Setter Property="Text" Value="当前仅显示已完成扫描，暂无匹配记录；可取消勾选“仅看已完成扫描”查看未完成记录。" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
+
+        <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="0,1,0,0" Padding="16,8">
+            <TextBlock Text="{Binding StatusMessage}" Style="{StaticResource CaptionText}"
+                       AutomationProperties.AutomationId="AuditStatusMessage" />
+        </Border>
+    </Grid>
+</Window>

@@ -13,4 +13,5 @@ public interface IMainUiInteraction
     bool ConfirmQuarantine(string fullPath, FileObjectIdentity expectedIdentity) => ConfirmQuarantine(fullPath);
     void ShowCleanupExplorer(string scopePath);
     void ShowQuarantineWindow();
+    void ShowAuditLogWindow() { }
 }

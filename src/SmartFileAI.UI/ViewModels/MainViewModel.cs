@@ -1053,4 +1053,14 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex) { StatusMessage = $"隔离区窗口打开失败：{ex.Message}"; }
     }
+
+    [RelayCommand]
+    public void OpenAuditLog()
+    {
+        try
+        {
+            _uiInteraction?.ShowAuditLogWindow();
+        }
+        catch (Exception ex) { StatusMessage = $"操作日志窗口打开失败：{ex.Message}"; }
+    }
 }

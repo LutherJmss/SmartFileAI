@@ -87,6 +87,19 @@ public sealed class ReviewFix1Tests : IDisposable
     }
 
     [Fact]
+    public void MainViewModel_OpenAuditLogCommand_ForwardsToUiInteraction()
+    {
+        var ui = new RecordingMainUiInteraction(confirmQuarantine: false);
+        var vm = new MainViewModel(new NullScanner(), new ControllableFileRepository(),
+            new RecordingQuarantineService(), ui, autoLoadDrives: false);
+
+        Assert.True(vm.OpenAuditLogCommand.CanExecute(null));
+        vm.OpenAuditLogCommand.Execute(null);
+
+        Assert.Equal(1, ui.AuditWindowCalls);
+    }
+
+    [Fact]
     public async Task MainViewModel_RejectsObjectReplacementBetweenConfirmAndQuarantine()
     {
         string dir = Path.Combine(_root, "Replacement");
@@ -573,6 +586,7 @@ public sealed class ReviewFix1Tests : IDisposable
     private sealed class RecordingMainUiInteraction : IMainUiInteraction
     {
         private readonly bool _confirmQuarantine;
+        public int AuditWindowCalls { get; private set; }
         public string? LastQuarantineConfirmedPath { get; private set; }
         public RecordingMainUiInteraction(bool confirmQuarantine) => _confirmQuarantine = confirmQuarantine;
         public bool ConfirmDriveRootScan(string targetPath) => false;
@@ -588,6 +602,7 @@ public sealed class ReviewFix1Tests : IDisposable
         }
         public void ShowCleanupExplorer(string scopePath) { }
         public void ShowQuarantineWindow() { }
+        public void ShowAuditLogWindow() => AuditWindowCalls++;
     }
 
     private sealed class ControllableFileRepository : IFileRepository

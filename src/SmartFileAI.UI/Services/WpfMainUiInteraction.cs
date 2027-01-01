@@ -37,4 +37,9 @@ public sealed class WpfMainUiInteraction : IMainUiInteraction
     {
         if (Application.Current is App app) app.ShowQuarantineWindow();
     }
+
+    public void ShowAuditLogWindow()
+    {
+        if (Application.Current is App app) app.ShowAuditLogWindow();
+    }
 }

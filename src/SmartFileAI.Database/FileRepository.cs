@@ -379,6 +379,42 @@ WHERE FullPath = {normalized} COLLATE NOCASE
         }
     }
 
+    public async Task<IReadOnlyList<OperationLog>> GetRecentOperationLogsAsync(int limit = 200,
+        FileOperationType? operationFilter = null, OperationResultType? resultFilter = null,
+        string? pathKeyword = null, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        limit = Math.Clamp(limit, 1, 1000);
+        await using var context = CreateContext();
+        var query = context.OperationLogs.AsNoTracking().AsQueryable();
+
+        if (operationFilter is { } operation)
+            query = query.Where(log => log.Operation == operation);
+        if (resultFilter is { } result)
+            query = query.Where(log => log.Result == result);
+        if (!string.IsNullOrWhiteSpace(pathKeyword))
+        {
+            string pattern = $"%{EscapeLikePattern(pathKeyword.Trim()).ToLowerInvariant()}%";
+            query = query.Where(log => EF.Functions.Like(log.Path.ToLower(), pattern, "\\")
+                || (log.ErrorMessage != null && EF.Functions.Like(log.ErrorMessage.ToLower(), pattern, "\\")));
+        }
+
+        return await query.OrderByDescending(log => log.Time).ThenByDescending(log => log.Id)
+            .Take(limit).ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ScanHistory>> GetRecentScanHistoriesAsync(int limit = 100,
+        bool completedOnly = false, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        limit = Math.Clamp(limit, 1, 1000);
+        await using var context = CreateContext();
+        var query = context.ScanHistories.AsNoTracking().AsQueryable();
+        if (completedOnly) query = query.Where(scan => scan.IsCompleted);
+        return await query.OrderByDescending(scan => scan.StartTime).ThenByDescending(scan => scan.Id)
+            .Take(limit).ToListAsync(cancellationToken);
+    }
+
     public async Task<ScanSnapshotInfo?> GetLatestCompletedScanAsync(string scopePath, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
